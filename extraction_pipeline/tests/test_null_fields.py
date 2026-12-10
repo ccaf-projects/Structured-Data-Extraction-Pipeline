@@ -26,6 +26,7 @@ async def test_missing_title_returns_none():
         "citations": None,
         "confidence_scores": {
             "overall": 0.93,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.99,
@@ -58,6 +59,7 @@ async def test_missing_date_returns_none():
         "citations": None,
         "confidence_scores": {
             "overall": 0.92,
+            "document_type": 0.95,
             "title": None,
             "author": 0.92,
             "publication_date": None,
@@ -89,6 +91,7 @@ async def test_all_optional_fields_null_is_valid():
         "citations": None,
         "confidence_scores": {
             "overall": 0.30,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": None,

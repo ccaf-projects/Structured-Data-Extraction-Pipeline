@@ -40,10 +40,24 @@ EXTRACTION_JSON_SCHEMA = {
         },
         "confidence_scores": {
             "type": "object",
-            "required": ["overall"],
+            "required": [
+                "overall",
+                "document_type",
+                "title",
+                "author",
+                "publication_date",
+                "invoice_total",
+                "citations",
+            ],
             "additionalProperties": False,
             "properties": {
                 "overall": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "document_type": {
+                    "anyOf": [
+                        {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                        {"type": "null"},
+                    ]
+                },
                 "title": {
                     "anyOf": [
                         {"type": "number", "minimum": 0.0, "maximum": 1.0},

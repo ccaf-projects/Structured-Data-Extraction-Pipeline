@@ -83,7 +83,7 @@ ARCHITECTURE_DIAGRAM = """
 ║                                                                              ║
 ║  Batch Path (100 docs):                                                      ║
 ║  ┌─────────────────────────────────────────────────────────────────────┐    ║
-║  │  BatchProcessor → OpenAI Message Batches API                         │    ║
+║  │  BatchProcessor → OpenAI Batch API                                   │    ║
 ║  │  Poll with exponential backoff → parse output by custom_id           │    ║
 ║  │  recover_failed() → mini recovery batch for failed custom_ids        │    ║
 ║  │  SLAAnalyzer (pandas) → P50/P95/P99, throughput/hr, pass_rate        │    ║
@@ -143,6 +143,7 @@ async def retry_demo_mode() -> None:
         "citations": None,
         "confidence_scores": {
             "overall": 0.85,
+            "document_type": 0.95,
             "title": 0.99,
             "author": 0.99,
             "publication_date": 0.85,
@@ -179,6 +180,7 @@ async def few_shot_compare_mode() -> None:
         "citations": ["Smith J. 2022."],
         "confidence_scores": {
             "overall": 0.70,
+            "document_type": 0.95,
             "title": 0.80,
             "author": 0.80,
             "publication_date": 0.70,
@@ -189,6 +191,7 @@ async def few_shot_compare_mode() -> None:
     with_fs_raw = dict(no_fs_raw)
     with_fs_raw["confidence_scores"] = {
         "overall": 0.92,
+        "document_type": 0.95,
         "title": 0.99,
         "author": 0.99,
         "publication_date": 0.92,

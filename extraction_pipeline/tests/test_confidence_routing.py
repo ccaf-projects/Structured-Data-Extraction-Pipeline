@@ -135,3 +135,14 @@ def test_review_queue_item_carries_extracted_data():
     item = router.route(doc)
     assert isinstance(item.extracted_data, dict)
     assert item.extracted_data["document_id"] == "doc-route-test"
+
+
+def test_low_document_type_confidence_escalates_auto_approve():
+    """document_type is a critical field: a shaky classification must not auto-approve."""
+    from extraction_pipeline.tests.conftest import make_extracted_document
+
+    doc = make_extracted_document(overall_confidence=0.95, doc_type_conf=0.50)
+    item = ConfidenceRouter().route(doc)
+
+    assert item.route == ReviewRoute.qa_sample
+    assert "document_type" in item.flagged_fields

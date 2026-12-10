@@ -44,7 +44,13 @@ def _make_mock_client(
         batch.id = batch_id
         batch.status = "completed"
         batch.output_file_id = f"file-{batch_id}"
+        batch.error_file_id = None
         return batch
+
+    async def mock_upload(**kwargs):
+        upload = MagicMock()
+        upload.id = "file-input"
+        return upload
 
     async def mock_file_content(file_id: str):
         is_recovery = call_count["n"] > 1
@@ -53,6 +59,7 @@ def _make_mock_client(
         content.text = "\n".join(json.dumps(row) for row in output)
         return content
 
+    client.files.create = AsyncMock(side_effect=mock_upload)
     client.batches.create = AsyncMock(side_effect=mock_create)
     client.batches.retrieve = AsyncMock(side_effect=mock_retrieve)
     client.files.content = AsyncMock(side_effect=mock_file_content)
@@ -72,6 +79,7 @@ def _make_success_entry(custom_id: str, invoice_total: float) -> dict:
         "citations": None,
         "confidence_scores": {
             "overall": 0.95,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.99,

@@ -2,25 +2,26 @@
 ValidationRetryOrchestrator — the heart of the pipeline.
 
 Flow per document:
-  1. Chunk if oversized
+  1. Split into chunks if oversized
   2. Loop up to MAX_RETRIES:
-       a. ExtractionEngine.extract() → raw_dict
-       b. JSON Schema validation
-       c. Pydantic validation
-       d. Semantic rule validation
-       e. If pass → return ExtractedDocument
-       f. Classify failure:
+       a. Extract (one call, or one call per chunk then merge) → raw_dict
+          An unusable model reply counts as a malformed_json failure.
+       b. JSON Schema → Pydantic → semantic rule validation
+       c. If pass → return ExtractedDocument
+       d. Classify failure:
             non_resolvable → raise immediately
-            retry_resolvable → inject error feedback, continue
+            retry_resolvable → feed errors into the next attempt
   3. Raise MaxRetriesExceededError
 """
 from __future__ import annotations
 
 import asyncio
+import copy
+import time
 from typing import Optional
 
 from extraction_pipeline import config
-from extraction_pipeline.extraction.engine import ExtractionEngine
+from extraction_pipeline.extraction.engine import ExtractionEngine, ExtractionResponseError
 from extraction_pipeline.extraction.few_shot import FewShotLibrary
 from extraction_pipeline.schemas.extraction import ExtractedDocument
 from extraction_pipeline.schemas.validation import (
@@ -83,37 +84,76 @@ def _chunk_text(text: str, max_tokens: int = config.MAX_TOKENS_PER_CHUNK) -> lis
     return chunks
 
 
+# Fields that must move together when a later chunk wins, keyed by confidence score.
+_MERGE_GROUPS: dict[str, tuple[str, ...]] = {
+    "document_type": ("document_type", "document_type_other_detail"),
+    "title": ("title",),
+    "author": ("author",),
+    "publication_date": ("publication_date",),
+    "invoice_total": ("invoice_total", "currency"),
+}
+
+
 def _merge_extractions(extractions: list[dict]) -> dict:
     """
-    Merge multiple chunk extractions by taking the highest-confidence value per field.
+    Merge chunk extractions. Each field group takes the value from the most confident
+    chunk that found it; citations are unioned in order. Inputs are not modified.
     """
+    merged = copy.deepcopy(extractions[0])
     if len(extractions) == 1:
-        return extractions[0]
+        return merged
 
-    merged = dict(extractions[0])
-    nullable_fields = ["title", "author", "publication_date", "invoice_total", "currency", "citations"]
-
+    scores = merged.setdefault("confidence_scores", {})
     for extraction in extractions[1:]:
-        scores = extraction.get("confidence_scores", {})
-        base_scores = merged.get("confidence_scores", {})
+        new_scores = extraction.get("confidence_scores") or {}
 
-        for field in nullable_fields:
-            current_val = merged.get(field)
-            new_val = extraction.get(field)
-            current_conf = base_scores.get(field) or 0.0
-            new_conf = scores.get(field) or 0.0
+        for score_key, fields in _MERGE_GROUPS.items():
+            lead = fields[0]
+            if extraction.get(lead) is None:
+                continue
+            new_conf = new_scores.get(score_key) or 0.0
+            current_conf = scores.get(score_key) or 0.0
+            if merged.get(lead) is None or new_conf > current_conf:
+                for field in fields:
+                    merged[field] = copy.deepcopy(extraction.get(field))
+                scores[score_key] = new_scores.get(score_key)
 
-            if new_val is not None and new_conf > current_conf:
-                merged[field] = new_val
-                merged["confidence_scores"][field] = new_conf
+        new_citations = extraction.get("citations")
+        if new_citations:
+            had_citations = bool(merged.get("citations"))
+            combined = list(merged.get("citations") or [])
+            for citation in new_citations:
+                if citation not in combined:
+                    combined.append(citation)
+            merged["citations"] = combined
+            confs = [new_scores.get("citations")]
+            if had_citations:
+                confs.append(scores.get("citations"))
+            confs = [c for c in confs if c is not None]
+            scores["citations"] = min(confs) if confs else None
 
-    # Recompute overall as min of non-null field scores
-    cs = merged.get("confidence_scores", {})
-    field_scores = [v for k, v in cs.items() if k != "overall" and v is not None]
+    # overall = min of non-null field scores
+    field_scores = [v for k, v in scores.items() if k != "overall" and v is not None]
     if field_scores:
-        merged["confidence_scores"]["overall"] = min(field_scores)
+        scores["overall"] = min(field_scores)
 
     return merged
+
+
+def _validate_all(
+    raw_dict: dict, attempt: int
+) -> tuple[ValidationResult, Optional[ExtractedDocument]]:
+    """Run the three validation layers in order, stopping at the first failure."""
+    result = validate_json_schema(raw_dict, attempt)
+    if not result.passed:
+        return result, None
+    result, doc = validate_pydantic(raw_dict, attempt)
+    if not result.passed:
+        return result, None
+    result = validate_semantic(doc, attempt)
+    if not result.passed:
+        return result, None
+    return result, doc
 
 
 class ValidationRetryOrchestrator:
@@ -130,8 +170,6 @@ class ValidationRetryOrchestrator:
         document_id: str,
         document_text: str,
     ) -> tuple[ExtractedDocument, ExtractionMetrics]:
-        import time
-
         start_ms = int(time.time() * 1000)
         metrics = ExtractionMetrics(
             document_id=document_id,
@@ -142,116 +180,83 @@ class ValidationRetryOrchestrator:
             final_status="pending",
         )
 
-        # Chunk if oversized
         chunks = _chunk_text(document_text)
         few_shot_msgs = self._few_shot.get_examples(document_text[:500])
-
-        if len(chunks) > 1:
-            chunk_extractions = await self._extract_chunks(
-                document_id, chunks, few_shot_msgs, metrics
-            )
-            merged = _merge_extractions(chunk_extractions)
-            _, doc = validate_pydantic(merged)
-            if doc is not None:
-                metrics.final_status = "success"
-                metrics.processing_time_ms = int(time.time() * 1000) - start_ms
-                return doc, metrics
-            # Fall through to retry loop with merged text if pydantic fails
-            document_text = document_text  # keep original for retry
 
         error_feedback: Optional[str] = None
         last_result: Optional[ValidationResult] = None
 
         for attempt in range(1, config.MAX_RETRIES + 1):
             metrics.attempt_count = attempt
+            doc: Optional[ExtractedDocument] = None
+            try:
+                raw_dict = await self._extract(
+                    document_id, chunks, few_shot_msgs, error_feedback, attempt
+                )
+            except ExtractionResponseError as exc:
+                result = ValidationResult.failure(
+                    modes=[FailureMode.malformed_json],
+                    messages=[str(exc)],
+                    classification=RetryClassification.retry_resolvable,
+                    attempt=attempt,
+                )
+            else:
+                result, doc = _validate_all(raw_dict, attempt)
 
-            raw_dict = await self._engine.extract(
-                document_id=document_id,
-                document_text=document_text,
-                few_shot_messages=few_shot_msgs,
-                error_feedback=error_feedback,
-                attempt_number=attempt,
-            )
+            if result.passed and doc is not None:
+                if attempt > 1:
+                    metrics.retry_successes += 1
+                metrics.final_status = "success"
+                metrics.processing_time_ms = int(time.time() * 1000) - start_ms
+                metrics.retry_count = attempt - 1
+                metrics.confidence_distribution = doc.confidence_scores.model_dump()
+                return doc, metrics
 
-            # Layer 1: JSON Schema
-            result = validate_json_schema(raw_dict, attempt)
-            if not result.passed:
-                metrics.validation_failures += 1
-                classification = _classify_failure(result, document_text)
-                if classification == RetryClassification.non_resolvable:
-                    metrics.non_resolvable_failures += 1
-                    metrics.final_status = "non_resolvable"
-                    raise NonResolvableExtractionError(document_id, result)
-                error_feedback = "\n".join(result.error_messages)
-                last_result = result
-                continue
-
-            # Layer 2: Pydantic
-            result, doc = validate_pydantic(raw_dict, attempt)
-            if not result.passed:
-                metrics.validation_failures += 1
-                classification = _classify_failure(result, document_text)
-                if classification == RetryClassification.non_resolvable:
-                    metrics.non_resolvable_failures += 1
-                    metrics.final_status = "non_resolvable"
-                    raise NonResolvableExtractionError(document_id, result)
-                error_feedback = "\n".join(result.error_messages)
-                last_result = result
-                continue
-
-            # Layer 3: Semantic rules
-            result = validate_semantic(doc, attempt)
-            if not result.passed:
-                metrics.validation_failures += 1
-                classification = _classify_failure(result, document_text)
-                if classification == RetryClassification.non_resolvable:
-                    metrics.non_resolvable_failures += 1
-                    metrics.final_status = "non_resolvable"
-                    raise NonResolvableExtractionError(document_id, result)
-                error_feedback = "\n".join(result.error_messages)
-                last_result = result
-                continue
-
-            # All passed
-            if attempt > 1:
-                metrics.retry_successes += 1
-            metrics.final_status = "success"
-            metrics.processing_time_ms = int(time.time() * 1000) - start_ms
-            metrics.retry_count = attempt - 1
-            metrics.confidence_distribution = doc.confidence_scores.model_dump()
-            return doc, metrics
+            metrics.validation_failures += 1
+            if _classify_failure(result, document_text) == RetryClassification.non_resolvable:
+                metrics.non_resolvable_failures += 1
+                metrics.final_status = "non_resolvable"
+                raise NonResolvableExtractionError(document_id, result)
+            error_feedback = "\n".join(result.error_messages)
+            last_result = result
 
         metrics.final_status = "max_retries_exceeded"
         metrics.processing_time_ms = int(time.time() * 1000) - start_ms
         raise MaxRetriesExceededError(document_id, last_result)
 
-    async def _extract_chunks(
+    async def _extract(
         self,
         document_id: str,
         chunks: list[str],
         few_shot_msgs: list[dict],
-        metrics: ExtractionMetrics,
-    ) -> list[dict]:
-        tasks = [
-            self._engine.extract(
-                document_id=f"{document_id}_chunk{i}",
-                document_text=chunk,
+        error_feedback: Optional[str],
+        attempt: int,
+    ) -> dict:
+        """One extraction attempt: a single call, or one call per chunk merged."""
+        if len(chunks) == 1:
+            return await self._engine.extract(
+                document_id=document_id,
+                document_text=chunks[0],
                 few_shot_messages=few_shot_msgs,
+                error_feedback=error_feedback,
+                attempt_number=attempt,
             )
-            for i, chunk in enumerate(chunks)
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(
+            *(
+                self._engine.extract(
+                    document_id=f"{document_id}_chunk{i}",
+                    document_text=chunk,
+                    few_shot_messages=few_shot_msgs,
+                    error_feedback=error_feedback,
+                    attempt_number=attempt,
+                )
+                for i, chunk in enumerate(chunks)
+            ),
+            return_exceptions=True,
+        )
         valid = [r for r in results if isinstance(r, dict)]
         if not valid:
-            raise MaxRetriesExceededError(
-                document_id,
-                ValidationResult.failure(
-                    modes=[FailureMode.oversized_document],
-                    messages=["All chunks failed extraction"],
-                    classification=RetryClassification.retry_resolvable,
-                ),
-            )
-        # Ensure all chunks carry the real document_id
+            raise next(r for r in results if isinstance(r, BaseException))
         for r in valid:
             r["document_id"] = document_id
-        return valid
+        return _merge_extractions(valid)

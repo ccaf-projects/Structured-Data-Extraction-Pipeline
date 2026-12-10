@@ -19,8 +19,11 @@ def validate_json_schema(raw_dict: dict, attempt: int = 1) -> ValidationResult:
         return ValidationResult.success(attempt)
 
     messages = [e.message for e in errors]
+    modes = [FailureMode.json_schema_violation]
+    if any(e.validator == "required" for e in errors):
+        modes.append(FailureMode.missing_required_field)
     return ValidationResult.failure(
-        modes=[FailureMode.json_schema_violation],
+        modes=modes,
         messages=messages,
         classification=RetryClassification.retry_resolvable,
         attempt=attempt,

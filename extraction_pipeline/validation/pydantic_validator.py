@@ -16,9 +16,12 @@ def validate_pydantic(raw_dict: dict, attempt: int = 1) -> tuple[ValidationResul
         return ValidationResult.success(attempt), doc
     except pydantic.ValidationError as exc:
         messages = [f"{e['loc']}: {e['msg']}" for e in exc.errors()]
+        modes = [FailureMode.pydantic_constraint]
+        if any(e["type"] == "missing" for e in exc.errors()):
+            modes.append(FailureMode.missing_required_field)
         return (
             ValidationResult.failure(
-                modes=[FailureMode.pydantic_constraint],
+                modes=modes,
                 messages=messages,
                 classification=RetryClassification.retry_resolvable,
                 attempt=attempt,

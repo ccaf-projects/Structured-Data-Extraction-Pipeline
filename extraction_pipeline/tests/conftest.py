@@ -70,6 +70,7 @@ def make_raw_extraction(
     currency="USD",
     citations=None,
     overall_confidence=0.95,
+    doc_type_conf=0.95,
     title_conf=None,
     author_conf=None,
     date_conf=0.99,
@@ -88,6 +89,7 @@ def make_raw_extraction(
         "citations": citations,
         "confidence_scores": {
             "overall": overall_confidence,
+            "document_type": doc_type_conf,
             "title": title_conf,
             "author": author_conf,
             "publication_date": date_conf,

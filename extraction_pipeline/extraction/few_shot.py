@@ -1,28 +1,34 @@
 """
 Six canonical few-shot examples covering heterogeneous document formats.
-Each example is a (user_message, assistant_tool_call) pair for OpenAI messages.
+Each example is [user, assistant tool_call, tool reply]: the Chat Completions API
+rejects an assistant tool_call that is not answered by a tool message with its id.
 """
 
 from __future__ import annotations
 
 import json
+import re
 
 
-def _assistant_tool_call(args: dict) -> dict:
-    return {
-        "role": "assistant",
-        "content": None,
-        "tool_calls": [
-            {
-                "id": "call_example",
-                "type": "function",
-                "function": {
-                    "name": "extract_document",
-                    "arguments": json.dumps(args),
-                },
-            }
-        ],
-    }
+def _assistant_tool_call(args: dict) -> list[dict]:
+    call_id = f"call_{args['document_id']}"
+    return [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": "extract_document",
+                        "arguments": json.dumps(args),
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": call_id, "content": "Extraction recorded."},
+    ]
 
 
 # Format A — Narrative prose research paper
@@ -42,7 +48,7 @@ NARRATIVE_EXAMPLE = [
             "[2] Bell JS. On the Einstein Podolsky Rosen paradox. Physics. 1964;1:195-200."
         ),
     },
-    _assistant_tool_call({
+    *_assistant_tool_call({
         "document_id": "ex-001",
         "document_type": "research_paper",
         "document_type_other_detail": None,
@@ -57,6 +63,7 @@ NARRATIVE_EXAMPLE = [
         ],
         "confidence_scores": {
             "overall": 0.95,
+            "document_type": 0.95,
             "title": 0.99,
             "author": 0.99,
             "publication_date": 0.97,
@@ -80,7 +87,7 @@ STRUCTURED_TABLE_EXAMPLE = [
             "Executive Summary: This report assesses market risk exposure across all trading desks."
         ),
     },
-    _assistant_tool_call({
+    *_assistant_tool_call({
         "document_id": "ex-002",
         "document_type": "research_paper",
         "document_type_other_detail": None,
@@ -92,6 +99,7 @@ STRUCTURED_TABLE_EXAMPLE = [
         "citations": None,
         "confidence_scores": {
             "overall": 0.98,
+            "document_type": 0.95,
             "title": 0.99,
             "author": 0.99,
             "publication_date": 0.99,
@@ -116,7 +124,7 @@ INLINE_CITATIONS_EXAMPLE = [
             "[2] Lee S, Park H. Mobile Edge Computing. ACM Conf. 2021."
         ),
     },
-    _assistant_tool_call({
+    *_assistant_tool_call({
         "document_id": "ex-003",
         "document_type": "other",
         "document_type_other_detail": "technical memo",
@@ -131,6 +139,7 @@ INLINE_CITATIONS_EXAMPLE = [
         ],
         "confidence_scores": {
             "overall": 0.62,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": None,
@@ -156,7 +165,7 @@ BIBLIOGRAPHY_EXAMPLE = [
             "Williams T. Disruption Theory. Harvard Bus Rev. 2019."
         ),
     },
-    _assistant_tool_call({
+    *_assistant_tool_call({
         "document_id": "ex-004",
         "document_type": "research_paper",
         "document_type_other_detail": None,
@@ -172,6 +181,7 @@ BIBLIOGRAPHY_EXAMPLE = [
         ],
         "confidence_scores": {
             "overall": 0.88,
+            "document_type": 0.95,
             "title": 0.99,
             "author": 0.99,
             "publication_date": 0.80,
@@ -198,7 +208,7 @@ INVOICE_EXAMPLE = [
             "Payment due within 30 days."
         ),
     },
-    _assistant_tool_call({
+    *_assistant_tool_call({
         "document_id": "ex-005",
         "document_type": "invoice",
         "document_type_other_detail": None,
@@ -210,6 +220,7 @@ INVOICE_EXAMPLE = [
         "citations": None,
         "confidence_scores": {
             "overall": 0.97,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.99,
@@ -235,7 +246,7 @@ CONTRACT_EXAMPLE = [
             "2. Term. This Agreement commences on the Effective Date and continues for 12 months."
         ),
     },
-    _assistant_tool_call({
+    *_assistant_tool_call({
         "document_id": "ex-006",
         "document_type": "contract",
         "document_type_other_detail": None,
@@ -247,6 +258,7 @@ CONTRACT_EXAMPLE = [
         "citations": None,
         "confidence_scores": {
             "overall": 0.93,
+            "document_type": 0.95,
             "title": 0.95,
             "author": None,
             "publication_date": 0.93,
@@ -265,13 +277,26 @@ ALL_EXAMPLES = {
     "contract": CONTRACT_EXAMPLE,
 }
 
+# Order matters: ties (including no match at all) go to the earlier, more generic formats.
 _KEYWORD_MAP = {
-    "invoice": ["invoice", "total due", "bill to", "amount due", "$", "usd", "eur", "gbp"],
-    "contract": ["agreement", "whereas", "hereby", "parties", "effective date", "term"],
-    "inline_citations": ["[1]", "[2]", "[3]", "et al.", "op. cit."],
-    "bibliography": ["works cited", "references:", "bibliography", "press.", "journal"],
     "narrative": ["abstract", "introduction", "conclusion", "published", "journal of"],
     "structured_table": ["|", "author |", "date |", "title |", "version |"],
+    "inline_citations": ["[1]", "[2]", "[3]", "et al.", "op. cit."],
+    "bibliography": ["works cited", "references:", "bibliography", "press.", "journal"],
+    "invoice": ["invoice", "total due", "bill to", "amount due", "$", "usd", "eur", "gbp"],
+    "contract": ["agreement", "whereas", "hereby", "parties", "effective date", "term"],
+}
+
+
+def _keyword_pattern(keyword: str) -> re.Pattern:
+    """Whole-word match where the keyword starts/ends with a letter ('term' ≠ 'determine')."""
+    start = r"\b" if keyword[0].isalnum() else ""
+    end = r"\b" if keyword[-1].isalnum() else ""
+    return re.compile(start + re.escape(keyword) + end)
+
+
+_KEYWORD_PATTERNS = {
+    fmt: [_keyword_pattern(kw) for kw in keywords] for fmt, keywords in _KEYWORD_MAP.items()
 }
 
 
@@ -280,9 +305,9 @@ class FewShotLibrary:
         """Select n most relevant few-shot examples based on keyword matching."""
         hint_lower = document_hint.lower()
         scores: dict[str, int] = {k: 0 for k in _KEYWORD_MAP}
-        for fmt, keywords in _KEYWORD_MAP.items():
-            for kw in keywords:
-                if kw in hint_lower:
+        for fmt, patterns in _KEYWORD_PATTERNS.items():
+            for pattern in patterns:
+                if pattern.search(hint_lower):
                     scores[fmt] += 1
 
         ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)

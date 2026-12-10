@@ -17,6 +17,7 @@ class DocumentType(str, Enum):
 
 class ConfidenceScores(BaseModel):
     overall: float = Field(ge=0.0, le=1.0)
+    document_type: Optional[float] = Field(None, ge=0.0, le=1.0)
     title: Optional[float] = Field(None, ge=0.0, le=1.0)
     author: Optional[float] = Field(None, ge=0.0, le=1.0)
     publication_date: Optional[float] = Field(None, ge=0.0, le=1.0)
