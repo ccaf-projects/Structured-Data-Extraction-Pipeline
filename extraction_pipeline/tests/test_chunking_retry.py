@@ -34,6 +34,7 @@ def _make_chunk_raw(
         "citations": None,
         "confidence_scores": {
             "overall": overall,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.90,

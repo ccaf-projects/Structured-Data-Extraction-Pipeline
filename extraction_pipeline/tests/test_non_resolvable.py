@@ -31,6 +31,7 @@ async def test_missing_required_field_raises_non_resolvable():
         "citations": None,
         "confidence_scores": {
             "overall": 0.20,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": None,
@@ -116,6 +117,7 @@ async def test_max_retries_exceeded_after_three_attempts():
         "citations": None,
         "confidence_scores": {
             "overall": 0.90,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.90,

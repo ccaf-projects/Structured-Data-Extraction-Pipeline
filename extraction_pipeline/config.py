@@ -15,6 +15,7 @@ MAX_TOKENS_PER_CHUNK: int = 6000
 BATCH_SIZE: int = 100
 BATCH_POLL_INTERVAL_SECS: int = 10
 BATCH_POLL_MAX_SECS: int = 60
+BATCH_POLL_TIMEOUT_SECS: int = 25 * 60 * 60  # completion_window is 24h; allow finalizing
 
 CONFIDENCE_AUTO_APPROVE: float = 0.90
 CONFIDENCE_QA_SAMPLE: float = 0.65

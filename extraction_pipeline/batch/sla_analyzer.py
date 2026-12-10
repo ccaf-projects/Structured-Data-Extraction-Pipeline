@@ -18,7 +18,7 @@ class SLAAnalyzer:
             retry_count = len(recovery_job.results)
             retry_success = sum(1 for r in recovery_job.results if r.success)
 
-        successful = [r for r in all_results if r.success and r.latency_ms > 0]
+        successful = [r for r in all_results if r.success]
         if not successful:
             return SLAReport(
                 batch_id=job.batch_id,

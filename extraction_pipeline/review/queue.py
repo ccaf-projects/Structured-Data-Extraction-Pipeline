@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
+from extraction_pipeline import config
 from extraction_pipeline.schemas.review import ReviewQueueItem, ReviewRoute
 
 try:
@@ -23,8 +24,8 @@ _QUEUE_KEYS = {
 
 
 class ReviewQueueManager:
-    def __init__(self, redis_url: str = "redis://localhost:6379/0") -> None:
-        self._redis_url = redis_url
+    def __init__(self, redis_url: Optional[str] = None) -> None:
+        self._redis_url = redis_url or config.REDIS_URL
         self._client: Optional[object] = None
 
     async def _get_client(self):

@@ -22,12 +22,13 @@ description in document_type_other_detail.
    - 0.7–0.99 = field is clear but required minor interpretation.
    - 0.5–0.69 = field is inferred from context.
    - < 0.5 = very uncertain, document is ambiguous.
+   - document_type: always score how clearly the document matches the chosen type.
    - overall = minimum of all non-null field confidence scores.
    - For null fields, set the corresponding confidence score to null as well.
 """
 
 RETRY_PROMPT_TEMPLATE = """\
-{original_document}
+{original_document_content}
 
 ---
 CORRECTION REQUIRED (Attempt {attempt_number} of {max_retries}):

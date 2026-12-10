@@ -23,6 +23,7 @@ def _raw_with_bad_date(doc_id: str) -> dict:
         "citations": None,
         "confidence_scores": {
             "overall": 0.85,
+            "document_type": 0.95,
             "title": 0.99,
             "author": 0.99,
             "publication_date": 0.85,
@@ -78,6 +79,7 @@ async def test_retry_corrects_missing_currency():
         "citations": None,
         "confidence_scores": {
             "overall": 0.90,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.99,

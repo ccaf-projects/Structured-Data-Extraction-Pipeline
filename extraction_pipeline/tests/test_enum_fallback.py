@@ -25,6 +25,7 @@ def _make_other_raw(doc_id: str, detail: str) -> dict:
         "citations": None,
         "confidence_scores": {
             "overall": 0.85,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.85,
@@ -73,6 +74,7 @@ async def test_non_other_type_with_detail_fails_semantic():
         "citations": None,
         "confidence_scores": {
             "overall": 0.90,
+            "document_type": 0.95,
             "title": None,
             "author": None,
             "publication_date": 0.90,
@@ -102,6 +104,7 @@ def test_all_valid_enum_values_accepted():
             "citations": None,
             "confidence_scores": {
                 "overall": 0.90,
+                "document_type": 0.95,
                 "title": None,
                 "author": None,
                 "publication_date": None,

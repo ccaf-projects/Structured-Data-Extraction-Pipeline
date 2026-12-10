@@ -46,7 +46,7 @@ Input Documents (PDFs, text, scans)
              (audit_log)         (queue:qa)        (queue:hr)
 ```
 
-**Batch path** (100 docs): `BatchProcessor` → OpenAI Message Batches API → poll with exponential backoff → recover failed items → `SLAAnalyzer` (pandas) reports P50/P95/P99 latency, throughput/hr, and pass rate.
+**Batch path** (100 docs): `BatchProcessor` → OpenAI Batch API → poll with exponential backoff → recover failed items → `SLAAnalyzer` (pandas) reports P50/P95/P99 latency, throughput/hr, and pass rate.
 
 ## Features
 
@@ -56,7 +56,7 @@ Input Documents (PDFs, text, scans)
 - **Smart retry** — classifies failures as resolvable (retry) or non-resolvable (raise), up to 3 attempts
 - **Chunking** — documents exceeding 6,000 tokens are split and merged automatically
 - **Confidence routing** — auto-approve, QA sample, or human review based on per-field scores
-- **Batch processing** — OpenAI Message Batches API with recovery for failed items
+- **Batch processing** — OpenAI Batch API with recovery for failed items
 - **SLA analytics** — P50/P95/P99 latency, throughput/hr, pass rate via pandas
 - **Review queues** — FastAPI endpoints backed by Redis sorted sets
 - **Audit logging** — PostgreSQL audit trail for all extraction runs
