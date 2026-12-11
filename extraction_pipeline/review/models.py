@@ -48,6 +48,7 @@ class ReviewSubmitRequest(BaseModel):
 class ReviewSubmitResponse(BaseModel):
     document_id: str
     decision: ReviewDecision
+    warnings: list[str] = []
 
 
 class DashboardMetrics(BaseModel):

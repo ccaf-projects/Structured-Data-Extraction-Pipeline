@@ -9,7 +9,7 @@ import json
 from typing import Optional
 
 from extraction_pipeline.schemas.extraction import ExtractedDocument
-from extraction_pipeline.schemas.review import ReviewDecision
+from extraction_pipeline.schemas.review import ReviewDecision, ReviewQueueItem
 from extraction_pipeline.schemas.validation import ExtractionMetrics
 
 
@@ -129,3 +129,25 @@ class AuditLogger:
             decision.value,
             json.dumps(corrections) if corrections is not None else None,
         )
+
+    # ── Pending reviews: queue items parked while Redis is unavailable ──────
+
+    async def save_pending_review(self, item: ReviewQueueItem) -> None:
+        pool = await self._get_pool()
+        await pool.execute(
+            "INSERT INTO pending_reviews (document_id, payload) VALUES ($1, $2)",
+            item.document_id,
+            json.dumps(item.model_dump()),
+        )
+
+    async def pending_reviews(self, limit: int = 100) -> list[tuple[int, object]]:
+        """Oldest first, so a later item for the same document is delivered last."""
+        pool = await self._get_pool()
+        rows = await pool.fetch(
+            "SELECT id, payload FROM pending_reviews ORDER BY id LIMIT $1", max(int(limit), 1)
+        )
+        return [(r["id"], r["payload"]) for r in rows]
+
+    async def delete_pending_review(self, row_id: int) -> None:
+        pool = await self._get_pool()
+        await pool.execute("DELETE FROM pending_reviews WHERE id = $1", row_id)

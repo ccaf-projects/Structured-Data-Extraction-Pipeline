@@ -31,6 +31,11 @@ CONFIDENCE_QA_SAMPLE: float = 0.65
 
 SLA_TARGET_P95_SECS: int = 30
 
+# Review queue writes: attempts before parking the item in Postgres, and the first
+# backoff (doubled each retry).
+QUEUE_WRITE_ATTEMPTS: int = 3
+QUEUE_RETRY_BACKOFF_SECS: float = 0.2
+
 # overall confidence = min of these fields' scores (validation/orchestrator.py::compute_overall)
 CRITICAL_FIELDS: list[str] = ["invoice_total", "document_type", "author"]
 
