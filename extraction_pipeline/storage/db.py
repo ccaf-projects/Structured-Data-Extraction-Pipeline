@@ -105,6 +105,14 @@ CREATE TABLE IF NOT EXISTS sla_metrics (
     created_at          TIMESTAMPTZ DEFAULT now()
 );
 
+-- review items that couldn't reach Redis; review/queue.py::redeliver_pending drains it
+CREATE TABLE IF NOT EXISTS pending_reviews (
+    id           BIGSERIAL PRIMARY KEY,
+    document_id  TEXT NOT NULL,
+    payload      JSONB NOT NULL,
+    created_at   TIMESTAMPTZ DEFAULT now()
+);
+
 -- review → extraction run lookup (audit_log.log_review) and calibration joins
 CREATE INDEX IF NOT EXISTS extraction_runs_doc_created_idx
     ON extraction_runs (document_id, created_at DESC);

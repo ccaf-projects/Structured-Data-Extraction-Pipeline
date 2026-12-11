@@ -12,7 +12,7 @@ from extraction_pipeline.review.models import (
     ReviewSubmitRequest,
     ReviewSubmitResponse,
 )
-from extraction_pipeline.review.queue import ReviewQueueManager
+from extraction_pipeline.review.queue import ReviewQueueManager, redeliver_pending
 from extraction_pipeline.routing.calibration import CalibrationReport, build_report
 from extraction_pipeline.routing.calibration import load_rows as _load_calibration_rows
 from extraction_pipeline.schemas.review import ReviewRoute
@@ -30,18 +30,36 @@ async def health() -> dict:
     return {"status": "ok"}
 
 
-@app.get("/queue/human-review", response_model=list[ReviewQueueResponse])
-async def get_human_review_queue(limit: int = 20) -> list[ReviewQueueResponse]:
-    """Return lowest-confidence-first items requiring human review."""
-    items = await _queue.dequeue_batch(ReviewRoute.human_review, count=limit)
+async def _read_queue(route: ReviewRoute, limit: int) -> list[ReviewQueueResponse]:
+    """
+    Deliver any items parked while Redis was down (best-effort), then read the queue.
+    Redis unavailable → 503, so the client knows to retry rather than see an empty queue.
+    """
+    try:
+        await redeliver_pending(_audit, _queue)
+    except Exception as exc:
+        logger.warning("Pending reviews not redelivered yet: %s", exc)
+    try:
+        items = await _queue.dequeue_batch(route, count=limit)
+    except Exception as exc:
+        logger.warning("Review queue %s unavailable: %s", route.value, exc)
+        raise HTTPException(status_code=503, detail="Review queue unavailable. Retry.") from exc
     return [ReviewQueueResponse(**i.model_dump()) for i in items]
+
+
+_LIMIT = Query(20, ge=1, le=200, description="How many items, lowest confidence first")
+
+
+@app.get("/queue/human-review", response_model=list[ReviewQueueResponse])
+async def get_human_review_queue(limit: int = _LIMIT) -> list[ReviewQueueResponse]:
+    """Return lowest-confidence-first items requiring human review."""
+    return await _read_queue(ReviewRoute.human_review, limit)
 
 
 @app.get("/queue/qa-sample", response_model=list[ReviewQueueResponse])
-async def get_qa_sample_queue(limit: int = 20) -> list[ReviewQueueResponse]:
+async def get_qa_sample_queue(limit: int = _LIMIT) -> list[ReviewQueueResponse]:
     """Return items routed to QA sampling."""
-    items = await _queue.dequeue_batch(ReviewRoute.qa_sample, count=limit)
-    return [ReviewQueueResponse(**i.model_dump()) for i in items]
+    return await _read_queue(ReviewRoute.qa_sample, limit)
 
 
 @app.post("/review/{document_id}", response_model=ReviewSubmitResponse)
@@ -49,7 +67,9 @@ async def submit_review(document_id: str, body: ReviewSubmitRequest) -> ReviewSu
     """
     Record a review decision in the audit log, then take the document off both queues.
     If the decision can't be stored, the document stays queued and the call returns
-    503, so the reviewer can submit again instead of the decision being lost.
+    503, so the reviewer can submit again instead of the decision being lost. Once it
+    is stored the call succeeds: if the queue can't be updated, the response carries a
+    warning instead of an error, so the reviewer doesn't record the decision twice.
     """
     try:
         await _audit.log_review(document_id, body.decision, body.corrections, body.reviewer_id)
@@ -59,9 +79,17 @@ async def submit_review(document_id: str, body: ReviewSubmitRequest) -> ReviewSu
             status_code=503,
             detail="Review decision could not be recorded; the document is still queued. Retry.",
         ) from exc
+    warnings: list[str] = []
     for route in (ReviewRoute.human_review, ReviewRoute.qa_sample):
-        await _queue.remove(route, document_id)
-    return ReviewSubmitResponse(document_id=document_id, decision=body.decision)
+        try:
+            await _queue.remove(route, document_id)
+        except Exception as exc:
+            logger.warning("Reviewed %s not removed from %s: %s", document_id, route.value, exc)
+            warnings.append(
+                f"Decision recorded, but the document may still show in {route.value}; "
+                "do not resubmit."
+            )
+    return ReviewSubmitResponse(document_id=document_id, decision=body.decision, warnings=warnings)
 
 
 @app.get("/analytics/calibration", response_model=CalibrationReport)

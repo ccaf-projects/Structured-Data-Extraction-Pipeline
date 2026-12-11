@@ -8,16 +8,27 @@ Batch results take the same route after passing the same validation layers. A
 document that never produced a valid extraction, or whose provider call failed
 (rate limit, timeout, 5xx), goes to human_review with its errors instead of
 raising. Configuration errors (bad key, no access, unknown model) do raise, since
-they would fail every document. Documents are always stored under the caller's id. Storage is best-effort: if Postgres or Redis is down,
-the result still comes back, with a warning saying what wasn't saved.
+they would fail every document. Documents are always stored under the caller's id.
+
+Storage is best-effort: if Postgres or Redis is down, the result still comes back,
+with a warning saying what wasn't saved. A review item is never just dropped: the
+Redis write is retried, then parked in Postgres (pending_reviews) and delivered by
+redeliver_pending_reviews, which batches and the review API run. `review_delivery`
+on the result says which happened. In a batch, one document's unexpected error is
+recorded against that document and the rest carry on.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
 
+from extraction_pipeline import config
+
 from extraction_pipeline.batch.sla_analyzer import SLAAnalyzer
+from extraction_pipeline.review.queue import redeliver_pending
 from extraction_pipeline.routing.confidence_router import ConfidenceRouter
 from extraction_pipeline.schemas.batch import BatchJob, BatchResult
 from extraction_pipeline.schemas.extraction import ExtractedDocument
@@ -64,6 +75,9 @@ class PipelineResult:
     metrics: Optional[ExtractionMetrics] = None
     error_messages: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)  # what couldn't be saved
+    # not_needed (auto_approve) | queued (in Redis) | pending (parked in Postgres,
+    # delivered later) | failed (neither store reachable: needs manual follow-up)
+    review_delivery: str = "not_needed"
 
     @property
     def success(self) -> bool:
@@ -97,6 +111,13 @@ class ExtractionPipeline:
     # ── Single documents ────────────────────────────────────────────────────
 
     async def process(self, document_id: str, document_text: str) -> PipelineResult:
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id must be a non-empty string")
+        if not isinstance(document_text, str) or not document_text.strip():
+            # Nothing to extract: don't spend a model call, give it to a person.
+            return await self._handle_failure(
+                document_id, ["empty_document"], ["Document text is empty"],
+            )
         try:
             doc, metrics = await self._orchestrator.extract_with_retry(document_id, document_text)
         except NonResolvableExtractionError as exc:
@@ -129,18 +150,42 @@ class ExtractionPipeline:
         Validate, route and persist every document in a finished batch. A recovery
         job's result replaces the primary result for the same custom_id.
         """
+        await self.redeliver_pending_reviews()
+
         final: dict[str, tuple[BatchResult, str]] = {r.custom_id: (r, job.batch_id) for r in job.results}
         if recovery_job:
             final.update({r.custom_id: (r, recovery_job.batch_id) for r in recovery_job.results})
 
-        results = [await self._process_batch_result(r, batch_id) for r, batch_id in final.values()]
+        results = []
+        for r, batch_id in final.values():
+            try:
+                results.append(await self._process_batch_result(r, batch_id))
+            except _CONFIGURATION_ERRORS:
+                raise
+            except Exception as exc:  # this document only; the rest of the batch carries on
+                logger.exception("Batch result %s failed unexpectedly", r.document_id)
+                results.append(await self._handle_failure(
+                    r.document_id, ["internal_error"], [f"{type(exc).__name__}: {exc}"],
+                    batch_id=batch_id,
+                ))
 
-        report = SLAAnalyzer().analyze(job, recovery_job)
         try:
+            report = SLAAnalyzer().analyze(job, recovery_job)
             await self._analytics.write_sla_report(report)
-        except Exception as exc:  # storage is best-effort
+        except Exception as exc:  # metrics are best-effort; the results still return
             logger.warning("SLA report for batch %s not saved: %s", job.batch_id, exc)
         return results
+
+    async def redeliver_pending_reviews(self, limit: int = 100) -> int:
+        """Deliver review items parked while Redis was down. Never raises."""
+        try:
+            delivered = await redeliver_pending(self._audit, self._queue, limit)
+        except Exception as exc:
+            logger.warning("Pending reviews not redelivered yet: %s", exc)
+            return 0
+        if delivered:
+            logger.info("Redelivered %d pending review item(s)", delivered)
+        return delivered
 
     async def _process_batch_result(self, result: BatchResult, batch_id: str) -> PipelineResult:
         if not result.success or result.extracted_data is None:
@@ -200,12 +245,30 @@ class ExtractionPipeline:
         return result
 
     async def _enqueue(self, result: PipelineResult, item: ReviewQueueItem) -> None:
+        """
+        Put item in front of reviewers: Redis, retried with backoff; if Redis stays
+        down, park it in Postgres for redeliver_pending_reviews.
+        """
         if item.route == ReviewRoute.auto_approve:
             return
+        item.queued_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        attempts = max(config.QUEUE_WRITE_ATTEMPTS, 1)
+        for attempt in range(1, attempts + 1):
+            try:
+                await self._queue.enqueue(item)
+                result.review_delivery = "queued"
+                return
+            except Exception as exc:
+                last_exc = exc
+                if attempt < attempts:
+                    await asyncio.sleep(config.QUEUE_RETRY_BACKOFF_SECS * 2 ** (attempt - 1))
+        self._warn(result, "review queue", last_exc)
         try:
-            await self._queue.enqueue(item)
+            await self._audit.save_pending_review(item)
+            result.review_delivery = "pending"
         except Exception as exc:
-            self._warn(result, "review queue", exc)
+            result.review_delivery = "failed"
+            self._warn(result, "pending reviews (document is in no review queue)", exc)
 
     @staticmethod
     def _warn(result: PipelineResult, target: str, exc: Exception) -> None:
