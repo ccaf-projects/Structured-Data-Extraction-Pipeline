@@ -22,11 +22,14 @@ class ConfidenceRouter:
         else:
             route = ReviewRoute.human_review
 
-        # Field-level escalation: escalate to qa_sample if a critical field is low-confidence
+        # Field-level escalation: overall only covers CRITICAL_FIELDS (compute_overall), so
+        # an auto-approved document still drops to qa_sample if any scored field, critical
+        # or not, is below the QA threshold.
         if route == ReviewRoute.auto_approve:
-            for field in config.CRITICAL_FIELDS:
-                field_conf = doc.get_field_confidence(field)
-                if field_conf is not None and field_conf < config.CONFIDENCE_QA_SAMPLE:
+            for field, field_conf in doc.confidence_scores.model_dump().items():
+                if field == "overall" or field_conf is None:
+                    continue
+                if field_conf < config.CONFIDENCE_QA_SAMPLE:
                     flagged_fields.append(field)
             if flagged_fields:
                 route = ReviewRoute.qa_sample

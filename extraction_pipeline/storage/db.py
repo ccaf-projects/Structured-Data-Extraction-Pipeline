@@ -104,4 +104,12 @@ CREATE TABLE IF NOT EXISTS sla_metrics (
     total_docs          INTEGER,
     created_at          TIMESTAMPTZ DEFAULT now()
 );
+
+-- review → extraction run lookup (audit_log.log_review) and calibration joins
+CREATE INDEX IF NOT EXISTS extraction_runs_doc_created_idx
+    ON extraction_runs (document_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS field_confidence_scores_run_idx
+    ON field_confidence_scores (extraction_run_id);
+CREATE INDEX IF NOT EXISTS review_decisions_doc_reviewed_idx
+    ON review_decisions (document_id, reviewed_at DESC);
 """

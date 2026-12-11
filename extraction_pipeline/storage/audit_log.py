@@ -105,11 +105,24 @@ class AuditLogger:
         corrections: Optional[dict] = None,
         reviewer_id: Optional[str] = None,
     ) -> None:
+        """
+        Record a review decision, linked to the document's latest successful extraction
+        (the one in the queue) so calibration scores exactly what was reviewed.
+        extraction_run_id is NULL when no successful run exists, e.g. a document whose
+        extraction failed and that a human extracted by hand.
+        """
         pool = await self._get_pool()
         await pool.execute(
             """
-            INSERT INTO review_decisions (document_id, reviewer_id, decision, corrections)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO review_decisions
+                (document_id, extraction_run_id, reviewer_id, decision, corrections)
+            VALUES (
+                $1,
+                (SELECT id FROM extraction_runs
+                 WHERE document_id = $1 AND success
+                 ORDER BY created_at DESC, id DESC LIMIT 1),
+                $2, $3, $4
+            )
             """,
             document_id,
             reviewer_id,
