@@ -6,12 +6,9 @@ from typing import Optional
 import openai
 
 from extraction_pipeline import config
+from extraction_pipeline.extraction.base import ExtractionResponseError
 from extraction_pipeline.extraction.prompts import SYSTEM_PROMPT, RETRY_PROMPT_TEMPLATE
 from extraction_pipeline.extraction.tool_schema import EXTRACTION_TOOL_DEFINITION
-
-
-class ExtractionResponseError(Exception):
-    """The model's reply carried no usable extract_document tool call."""
 
 
 def parse_tool_arguments(tool_calls) -> dict:
@@ -35,8 +32,8 @@ def parse_tool_arguments(tool_calls) -> dict:
     return parsed
 
 
-class ExtractionEngine:
-    """Wraps a single OpenAI Chat Completions tool-use call."""
+class OpenAIExtractionEngine:
+    """One OpenAI Chat Completions call with a forced, strict extract_document tool call."""
 
     def __init__(self, client: Optional[openai.AsyncOpenAI] = None) -> None:
         self._client = client or openai.AsyncOpenAI(api_key=config.OPENAI_API_KEY)

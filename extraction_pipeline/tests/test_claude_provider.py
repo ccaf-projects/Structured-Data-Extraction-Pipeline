@@ -17,7 +17,8 @@ from extraction_pipeline.batch.batch_processor import BatchProcessor
 from extraction_pipeline.batch.claude_batch_processor import ClaudeBatchProcessor
 from extraction_pipeline.batch.factory import create_batch_processor
 from extraction_pipeline.extraction.claude_engine import ClaudeExtractionEngine
-from extraction_pipeline.extraction.engine import ExtractionEngine, ExtractionResponseError
+from extraction_pipeline.extraction.base import ExtractionResponseError
+from extraction_pipeline.extraction.openai_engine import OpenAIExtractionEngine
 from extraction_pipeline.extraction.factory import create_engine
 from extraction_pipeline.extraction.few_shot import FewShotLibrary
 from extraction_pipeline.extraction.tool_schema import EXTRACTION_JSON_SCHEMA
@@ -192,7 +193,7 @@ async def test_orchestrator_runs_end_to_end_on_claude():
 
 def test_create_engine_picks_provider():
     assert isinstance(create_engine("anthropic", client=FakeClaude()), ClaudeExtractionEngine)
-    assert isinstance(create_engine("openai", client=object()), ExtractionEngine)
+    assert isinstance(create_engine("openai", client=object()), OpenAIExtractionEngine)
 
 
 def test_create_engine_defaults_to_configured_provider(monkeypatch):

@@ -18,7 +18,7 @@ from extraction_pipeline.extraction.claude_engine import (
     ClaudeExtractionEngine,
     parse_claude_message,
 )
-from extraction_pipeline.extraction.engine import ExtractionResponseError
+from extraction_pipeline.extraction.base import ExtractionResponseError
 from extraction_pipeline.extraction.few_shot import FewShotLibrary
 from extraction_pipeline.schemas.batch import BatchJob, BatchRequest, BatchResult
 

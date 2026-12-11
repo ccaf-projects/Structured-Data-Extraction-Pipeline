@@ -18,7 +18,6 @@ class BatchResult(BaseModel):
     extracted_data: Optional[dict] = None
     error_message: Optional[str] = None
     latency_ms: int = 0
-    retry_count: int = 0
     error_type: Optional[str] = None
 
 

@@ -1,6 +1,8 @@
 """FastAPI application for human review queue management and analytics dashboard."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, HTTPException
 
 from extraction_pipeline.review.models import (
@@ -11,9 +13,13 @@ from extraction_pipeline.review.models import (
 )
 from extraction_pipeline.review.queue import ReviewQueueManager
 from extraction_pipeline.schemas.review import ReviewRoute
+from extraction_pipeline.storage.audit_log import AuditLogger
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Extraction Review API", version="1.0.0")
 _queue = ReviewQueueManager()
+_audit = AuditLogger()
 
 
 @app.get("/health")
@@ -37,16 +43,27 @@ async def get_qa_sample_queue(limit: int = 20) -> list[ReviewQueueResponse]:
 
 @app.post("/review/{document_id}", response_model=ReviewSubmitResponse)
 async def submit_review(document_id: str, body: ReviewSubmitRequest) -> ReviewSubmitResponse:
-    """Submit a review decision for a document."""
-    # Remove from both queues (document may be in either)
-    for route in [ReviewRoute.human_review, ReviewRoute.qa_sample]:
+    """
+    Record a review decision in the audit log, then take the document off both queues.
+    If the decision can't be stored, the document stays queued and the call returns
+    503, so the reviewer can submit again instead of the decision being lost.
+    """
+    try:
+        await _audit.log_review(document_id, body.decision, body.corrections, body.reviewer_id)
+    except Exception as exc:
+        logger.warning("Review of %s not written to audit log: %s", document_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Review decision could not be recorded; the document is still queued. Retry.",
+        ) from exc
+    for route in (ReviewRoute.human_review, ReviewRoute.qa_sample):
         await _queue.remove(route, document_id)
     return ReviewSubmitResponse(document_id=document_id, decision=body.decision)
 
 
 @app.get("/analytics/dashboard", response_model=DashboardMetrics)
 async def get_dashboard() -> DashboardMetrics:
-    """Return aggregated extraction quality metrics. Stub implementation."""
+    """Aggregated quality metrics. Not implemented yet: returns zeros."""
     return DashboardMetrics(
         total_extractions=0,
         success_rate=0.0,

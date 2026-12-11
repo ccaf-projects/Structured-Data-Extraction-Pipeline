@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
-
 from pydantic import BaseModel
 
 
@@ -18,16 +16,10 @@ class ReviewQueueItem(BaseModel):
     overall_confidence: float
     flagged_fields: list[str] = []
     extracted_data: dict = {}
+    error_messages: list[str] = []  # set when extraction failed and a human must do it
 
 
 class ReviewDecision(str, Enum):
     approve = "approve"
     reject = "reject"
     correct = "correct"
-
-
-class ReviewSubmission(BaseModel):
-    document_id: str
-    decision: ReviewDecision
-    corrections: Optional[dict] = None
-    reviewer_id: Optional[str] = None

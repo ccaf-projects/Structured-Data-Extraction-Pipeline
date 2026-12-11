@@ -1,7 +1,7 @@
 """
 Checks that what we send to OpenAI is a request the API accepts.
 
-The rest of the suite mocks ExtractionEngine.extract, so it never sees the real
+The rest of the suite mocks OpenAIExtractionEngine.extract, so it never sees the real
 prompt, message sequence or tool schema. These tests drive the real engine with
 a fake client and assert the constraints the Chat Completions API enforces.
 """
@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from extraction_pipeline.extraction.engine import ExtractionEngine, ExtractionResponseError
+from extraction_pipeline.extraction.base import ExtractionResponseError
+from extraction_pipeline.extraction.openai_engine import OpenAIExtractionEngine
 from extraction_pipeline.extraction.few_shot import ALL_EXAMPLES, FewShotLibrary
 from extraction_pipeline.extraction.tool_schema import EXTRACTION_TOOL_DEFINITION
 from extraction_pipeline.tests.conftest import make_raw_extraction
@@ -74,7 +75,7 @@ def assert_strict_schema(node, path: str = "$") -> None:
 
 async def test_retry_attempt_sends_document_and_error_feedback():
     client = FakeChatClient()
-    engine = ExtractionEngine(client=client)
+    engine = OpenAIExtractionEngine(client=client)
 
     await engine.extract(
         document_id="doc-1",
@@ -105,7 +106,7 @@ def test_all_few_shot_examples_together_have_unique_tool_call_ids():
 
 async def test_engine_request_is_well_formed_with_few_shot():
     client = FakeChatClient()
-    engine = ExtractionEngine(client=client)
+    engine = OpenAIExtractionEngine(client=client)
     few_shot = FewShotLibrary().get_examples("Invoice Total: $500")
 
     await engine.extract("doc-1", "Invoice Total: $500", few_shot)
@@ -126,12 +127,12 @@ def test_tool_schema_satisfies_strict_mode():
 # ── Engine robustness: bad model responses ───────────────────────────────────
 
 async def test_engine_raises_typed_error_when_no_tool_call():
-    engine = ExtractionEngine(client=FakeChatClient(tool_calls=False))
+    engine = OpenAIExtractionEngine(client=FakeChatClient(tool_calls=False))
     with pytest.raises(ExtractionResponseError, match="tool call"):
         await engine.extract("doc-1", "text", [])
 
 
 async def test_engine_raises_typed_error_on_malformed_json():
-    engine = ExtractionEngine(client=FakeChatClient(arguments='{"document_id": "doc-1", '))
+    engine = OpenAIExtractionEngine(client=FakeChatClient(arguments='{"document_id": "doc-1", '))
     with pytest.raises(ExtractionResponseError, match="JSON"):
         await engine.extract("doc-1", "text", [])

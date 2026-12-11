@@ -5,8 +5,6 @@ and that field-level escalation works for critical fields.
 """
 from __future__ import annotations
 
-import pytest
-
 from extraction_pipeline.routing.confidence_router import ConfidenceRouter
 from extraction_pipeline.schemas.extraction import (
     ConfidenceScores,

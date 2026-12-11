@@ -19,3 +19,29 @@ def test_review_api_queue_uses_configured_redis_url():
 
 def test_explicit_redis_url_still_wins():
     assert ReviewQueueManager("redis://other:6379/2")._redis_url == "redis://other:6379/2"
+
+
+async def test_remove_drops_every_copy_of_a_document():
+    import json
+
+    from extraction_pipeline.schemas.review import ReviewRoute
+
+    class FakeRedis:
+        def __init__(self, members):
+            self.members = list(members)
+
+        async def zrange(self, key, start, stop, withscores=False):
+            return list(self.members)
+
+        async def zrem(self, key, member):
+            self.members.remove(member)
+
+    stale = json.dumps({"document_id": "doc-1", "overall_confidence": 0.0}).encode()
+    fresh = json.dumps({"document_id": "doc-1", "overall_confidence": 0.5}).encode()
+    other = json.dumps({"document_id": "doc-2", "overall_confidence": 0.4}).encode()
+    manager = ReviewQueueManager("redis://unused")
+    manager._client = FakeRedis([stale, fresh, other])
+
+    await manager.remove(ReviewRoute.human_review, "doc-1")
+
+    assert manager._client.members == [other]

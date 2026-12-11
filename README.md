@@ -1,159 +1,117 @@
 # Structured Data Extraction Pipeline
 
-An AI-powered document extraction pipeline that uses OpenAI or Claude (selectable with `LLM_PROVIDER`) to extract structured data from unstructured documents (invoices, research papers, and more). Features a 3-layer validation stack, confidence-based routing, retry orchestration, and batch processing with SLA analytics.
+Turns unstructured documents (invoices, contracts, research papers, résumés, medical records) into validated JSON. You can choose **OpenAI** or **Claude** as the model provider. Every extraction is checked against a JSON schema and business rules, retried with error feedback when it fails, routed by confidence, and saved for review and audit.
 
-## Architecture
-
-```
-Input Documents (PDFs, text, scans)
-       │
-       ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│            ValidationRetryOrchestrator                               │
-│   ┌──────────────┐   ┌───────────────┐   ┌──────────────────────┐  │
-│   │FewShotLibrary│   │ExtractionEngine│   │Chunk if oversized    │  │
-│   │ 6 examples   │──►│OpenAI / Claude │   │(>6000 tokens)        │  │
-│   │ (keyword sel)│   │strict=True     │   └──────────────────────┘  │
-│   └──────────────┘   └───────┬───────┘                             │
-│                               │ raw_dict                            │
-│                               ▼                                     │
-│              ┌────────────────────────────────┐                     │
-│              │    3-Layer Validation Stack     │                     │
-│              │  1. JSON Schema (Draft 2020-12) │                     │
-│              │  2. Pydantic v2 model_validate  │                     │
-│              │  3. Semantic business rules     │                     │
-│              └────────────┬───────────────────┘                     │
-│                           │ pass / fail                             │
-│              ┌────────────┴───────────────────┐                     │
-│              │ fail: classify_failure()        │                     │
-│              │  retry_resolvable → retry (≤3)  │                     │
-│              │  non_resolvable  → raise        │                     │
-│              └─────────────────────────────────┘                    │
-└─────────────────────────────────────────────────────────────────────┘
-       │ ExtractedDocument
-       ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│               ConfidenceRouter                                       │
-│   overall ≥ 0.90 → auto_approve                                      │
-│   overall 0.65–0.89 → qa_sample                                      │
-│   overall < 0.65 → human_review                                      │
-│   + field-level escalation for critical fields                       │
-└──────────────────┬───────────────────┬────────────────┬─────────────┘
-                   │                   │                │
-             auto_approve         qa_sample        human_review
-                   │                   │                │
-             PostgreSQL          Redis ZADD        Redis ZADD
-             (audit_log)         (queue:qa)        (queue:hr)
-```
-
-**Batch path** (100 docs): `BatchProcessor` (OpenAI Batch API) or `ClaudeBatchProcessor` (Claude Message Batches API) → poll with exponential backoff → recover failed items → `SLAAnalyzer` (pandas) reports P50/P95/P99 latency, throughput/hr, and pass rate.
-
-## Features
-
-- **Two providers** — OpenAI (`strict=True` function calling) or Claude Opus 5.5 (structured JSON outputs), chosen with `LLM_PROVIDER` or `--provider`
-- **Few-shot selection** — keyword-based retrieval of up to 6 examples to improve accuracy
-- **3-layer validation** — JSON Schema + Pydantic v2 + semantic business rules
-- **Smart retry** — classifies failures as resolvable (retry) or non-resolvable (raise), up to 3 attempts
-- **Chunking** — documents exceeding 6,000 tokens are split and merged automatically
-- **Confidence routing** — auto-approve, QA sample, or human review based on per-field scores
-- **Batch processing** — OpenAI Batch API or Claude Message Batches API, with recovery for failed items
-- **SLA analytics** — P50/P95/P99 latency, throughput/hr, pass rate via pandas
-- **Review queues** — FastAPI endpoints backed by Redis sorted sets
-- **Audit logging** — PostgreSQL audit trail for all extraction runs
-
-## Project Structure
+## How it works
 
 ```
-extraction_pipeline/
-├── extraction/         # ExtractionEngine, prompts, few-shot library, tool schema
-├── validation/         # Pydantic validator, JSON schema validator, retry orchestrator
-├── routing/            # ConfidenceRouter (auto_approve / qa_sample / human_review)
-├── batch/              # BatchProcessor, BatchPoller, SLAAnalyzer
-├── review/             # ReviewQueue, FastAPI review endpoints
-├── storage/            # PostgreSQL (db.py, audit_log.py), analytics
-├── schemas/            # Pydantic models (ExtractedDocument, BatchJob, etc.)
-├── tests/              # pytest test suite
-└── config.py           # All tunable constants (thresholds, URLs, limits)
-main.py                 # CLI entry point
+document text
+   │
+   ▼
+ExtractionPipeline.process(document_id, text)
+   │
+   ├─ ValidationRetryOrchestrator         up to 3 attempts; errors are fed back to the model
+   │    ├─ split long documents into chunks and merge the results
+   │    ├─ pick 2 few-shot examples by keyword
+   │    ├─ call the model: OpenAI (forced strict tool call) or Claude (structured JSON output)
+   │    └─ validate: JSON Schema → Pydantic → business rules
+   │
+   ├─ ConfidenceRouter                    overall ≥ 0.90 auto_approve · ≥ 0.65 qa_sample · else human_review
+   │                                      (a critical field below 0.65 also moves a document to QA)
+   │
+   ├─ Postgres audit log                  every run, field scores, failures, review decisions
+   └─ Redis review queues                 qa_sample and human_review, served by the review API
 ```
 
-## Requirements
+- **Failed extractions:** a document that never produces a valid extraction, or whose API call fails (rate limit, timeout, server error), goes to `human_review` with its error messages instead of raising an error. The audit log keeps those messages. A configuration problem such as a bad API key stops the run instead, because it would fail every document.
+- **Document ids:** results are always stored under the id you submitted, even if the model echoes back a different one.
+- **Storage is best-effort:** if Postgres or Redis is unavailable, the result is still returned, with a warning that says what wasn't saved.
+- **Batches:** batches are submitted through `BatchProcessor` (OpenAI Batch API) or `ClaudeBatchProcessor` (Claude Message Batches API). Failed requests are resubmitted once. `ExtractionPipeline.process_batch_results` then runs the same validation and routing on every result and saves the batch's SLA report (P50/P95/P99 latency, throughput, pass rate).
 
-- Python 3.11+
-- PostgreSQL (for audit log and analytics)
-- Redis (for review queues)
-- An OpenAI API key or Anthropic credentials for live extraction (most demos run without either). For Claude, run `ant auth login` or set `ANTHROPIC_API_KEY`.
-
-## Setup
+## Quick start
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt        # Python 3.11+
+cp .env.example .env                   # choose a provider and add credentials
 
-# Configure environment
-cp .env.example .env
-# Edit .env and set OPENAI_API_KEY, DATABASE_URL, REDIS_URL
+python main.py                         # offline demos: no API key, Postgres or Redis needed
+python main.py --init-db               # create or update the Postgres tables (safe to re-run)
+python main.py --demo                  # extract 3 sample documents (live API call)
+python main.py --demo --provider anthropic
+python main.py --batch                 # 5 documents through the batch API (live API call)
+
+uvicorn extraction_pipeline.review.api:app --reload   # review API
+pytest                                 # test suite; no API key, Postgres or Redis needed
 ```
 
-## Usage
+**Claude credentials:** run `ant auth login` or set `ANTHROPIC_API_KEY`.
 
-```bash
-# Show architecture diagram
-python main.py --architecture
+## Using it from code
 
-# Run single-document extraction (live API call; add --provider anthropic for Claude)
-python main.py --demo
+```python
+from extraction_pipeline.pipeline import ExtractionPipeline
 
-# Demonstrate retry loop with a simulated bad date field
-python main.py --retry-demo
+pipeline = ExtractionPipeline()                 # provider from LLM_PROVIDER
+result = await pipeline.process("inv-42", text)
 
-# Compare extraction accuracy with and without few-shot examples
-python main.py --few-shot-compare
-
-# Run a 5-document batch (live API call; add --provider anthropic for Claude)
-python main.py --batch
-
-# SLA benchmark on 100 mock results (no API key needed)
-python main.py --benchmark
-
-# Run all non-API demos
-python main.py
+result.route          # ReviewRoute.auto_approve | qa_sample | human_review
+result.document       # ExtractedDocument, or None if extraction failed
+result.error_messages # why it failed, if it did
+result.warnings       # anything not written to Postgres/Redis
 ```
+
+## Extracted fields
+
+`document_type` (`invoice`, `contract`, `research_paper`, `resume`, `medical_record` or `other`, plus `document_type_other_detail`), `title`, `author`, `publication_date` (ISO `YYYY-MM-DD`), `invoice_total` and `currency`, and `citations`. Each field has a 0–1 confidence score, and `overall` is the lowest of them. A field that isn't in the document is `null`, never guessed.
+
+## Review API
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /queue/human-review`, `GET /queue/qa-sample` | Lowest-confidence items first (`?limit=20`) |
+| `POST /review/{document_id}` | Record `approve` / `reject` / `correct` (with `corrections`) and take the document off the queues. Returns 503 and keeps it queued if the decision can't be saved |
+| `GET /health` | Liveness check |
+| `GET /analytics/dashboard` | Not implemented yet: returns zeros |
 
 ## Configuration
 
-Key constants in `extraction_pipeline/config.py`:
+These environment variables are read from `.env`. Thresholds and limits are constants in `extraction_pipeline/config.py`.
 
-| Variable | Default | Description |
+| Variable | Default | Purpose |
 |---|---|---|
-| `OPENAI_MODEL` | `gpt-4o` | Model for single-doc extraction |
-| `OPENAI_BATCH_MODEL` | `gpt-4o-mini` | Model for batch processing |
-| `MAX_RETRIES` | `3` | Max validation retry attempts |
-| `MAX_TOKENS_PER_CHUNK` | `6000` | Token limit before chunking |
-| `CONFIDENCE_AUTO_APPROVE` | `0.90` | Threshold for auto-approval |
-| `CONFIDENCE_QA_SAMPLE` | `0.65` | Threshold for QA vs human review |
-| `SLA_TARGET_P95_SECS` | `30` | P95 latency SLA target |
-| `CRITICAL_FIELDS` | `invoice_total, document_type, author` | Fields that trigger escalation |
+| `LLM_PROVIDER` | `openai` | `openai` or `anthropic` |
+| `OPENAI_API_KEY` | | OpenAI credentials |
+| `OPENAI_MODEL` / `OPENAI_BATCH_MODEL` | `gpt-4o` / `gpt-4o-mini` | OpenAI models |
+| `ANTHROPIC_API_KEY` | | Claude credentials (or `ant auth login`) |
+| `ANTHROPIC_MODEL` / `ANTHROPIC_BATCH_MODEL` | `claude-opus-5-5` | Claude models |
+| `ANTHROPIC_EFFORT` | `medium` | `low` · `medium` · `high` · `xhigh` · `max` |
+| `DATABASE_URL` | `postgresql://localhost/extraction_pipeline` | Audit log and SLA metrics |
+| `REDIS_URL` | `redis://localhost:6379/0` | Review queues |
 
-## Running Tests
+| Constant (`config.py`) | Default | Purpose |
+|---|---|---|
+| `MAX_RETRIES` | 3 | Extraction attempts per document |
+| `MAX_TOKENS_PER_CHUNK` | 6000 | Above this (≈ 4 chars/token), documents are chunked |
+| `CONFIDENCE_AUTO_APPROVE` / `CONFIDENCE_QA_SAMPLE` | 0.90 / 0.65 | Routing thresholds |
+| `CRITICAL_FIELDS` | `invoice_total`, `document_type`, `author` | Low confidence on any of these moves a document to QA |
+| `SLA_TARGET_P95_SECS` | 30 | Batch latency target |
+| `BATCH_POLL_TIMEOUT_SECS` | 25 h | Stop waiting for a batch after this long |
 
-```bash
-pytest
+## Project layout
+
 ```
-
-Tests cover: confidence routing, few-shot accuracy, retry/correction logic, batch recovery, chunking retry, null field handling, enum fallbacks, non-resolvable failures, and SLA benchmarks.
-
-## Environment Variables
-
-| Variable | Required | Description |
-|---|---|---|
-| `LLM_PROVIDER` | No | `openai` (default) or `anthropic` |
-| `OPENAI_API_KEY` | For OpenAI extraction | OpenAI API key |
-| `ANTHROPIC_API_KEY` | For Claude extraction | Or use `ant auth login` instead |
-| `ANTHROPIC_MODEL` / `ANTHROPIC_BATCH_MODEL` | No | Default `claude-opus-5-5` |
-| `ANTHROPIC_EFFORT` | No | `low`–`max`, default `medium` |
-| `OPENAI_MODEL` | No | Override default model (`gpt-4o`) |
-| `OPENAI_BATCH_MODEL` | No | Override batch model (`gpt-4o-mini`) |
-| `DATABASE_URL` | For persistence | PostgreSQL connection string |
-| `REDIS_URL` | For review queues | Redis connection string |
-# Structured-Data-Extraction-Pipeline
+main.py                      CLI: offline demos, live demo/batch, --init-db
+extraction_pipeline/
+├── pipeline.py              ExtractionPipeline: extract → route → persist
+├── config.py                environment settings and tunable constants
+├── testing.py               scripted engine and fixtures (tests and offline demos)
+├── extraction/              engines (base, openai_engine, claude_engine), factory, prompts,
+│                            few-shot examples, the shared JSON schema (tool_schema.py)
+├── validation/              orchestrator (retry loop, chunking) and the three validators
+├── routing/                 ConfidenceRouter
+├── batch/                   OpenAI and Claude batch processors, poller, SLA analyzer
+├── review/                  Redis queue manager and FastAPI review API
+├── storage/                 Postgres pool and tables, audit logger, SLA analytics writer
+├── schemas/                 Pydantic models
+└── tests/                   pytest suite
+```

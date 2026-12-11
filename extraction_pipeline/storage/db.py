@@ -1,4 +1,4 @@
-"""asyncpg connection pool manager."""
+"""asyncpg connection pool and the pipeline's table definitions."""
 from __future__ import annotations
 
 from typing import Optional
@@ -23,6 +23,12 @@ async def get_pool():
     return _pool
 
 
+async def init_schema(pool=None) -> None:
+    """Create the pipeline's tables if they don't exist (safe to run repeatedly)."""
+    pool = pool or await get_pool()
+    await pool.execute(CREATE_TABLES_SQL)
+
+
 async def close_pool() -> None:
     global _pool
     if _pool is not None:
@@ -39,6 +45,7 @@ CREATE TABLE IF NOT EXISTS extraction_runs (
     retry_count     SMALLINT NOT NULL DEFAULT 0,
     success         BOOLEAN NOT NULL,
     failure_mode    TEXT,
+    error_messages  TEXT[],
     retry_class     TEXT,
     route           TEXT NOT NULL,
     overall_confidence REAL,
@@ -47,6 +54,8 @@ CREATE TABLE IF NOT EXISTS extraction_runs (
     custom_id       TEXT,
     created_at      TIMESTAMPTZ DEFAULT now()
 );
+-- tables created before error_messages existed
+ALTER TABLE extraction_runs ADD COLUMN IF NOT EXISTS error_messages TEXT[];
 
 CREATE TABLE IF NOT EXISTS field_confidence_scores (
     id                BIGSERIAL PRIMARY KEY,

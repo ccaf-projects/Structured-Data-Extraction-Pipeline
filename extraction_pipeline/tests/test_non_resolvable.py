@@ -51,7 +51,6 @@ async def test_missing_required_field_raises_non_resolvable():
         RetryClassification,
         ValidationResult,
     )
-    from unittest.mock import patch
 
     result = ValidationResult.failure(
         modes=[FailureMode.missing_required_field],
@@ -82,7 +81,7 @@ def test_classify_failure_non_resolvable_for_missing_field():
         messages=["document_id missing"],
         classification=RetryClassification.non_resolvable,
     )
-    classification = _classify_failure(result, "some document text")
+    classification = _classify_failure(result)
     assert classification == RetryClassification.non_resolvable
 
 
@@ -95,7 +94,7 @@ def test_classify_failure_retry_resolvable_for_format_error():
         messages=["publication_date 'March 2024' must be ISO 8601"],
         classification=RetryClassification.retry_resolvable,
     )
-    classification = _classify_failure(result, "paper with March 2024 date")
+    classification = _classify_failure(result)
     assert classification == RetryClassification.retry_resolvable
 
 

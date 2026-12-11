@@ -6,7 +6,7 @@ that recover_failed() re-submits only the failed custom_id.
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 

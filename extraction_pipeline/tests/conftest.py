@@ -1,17 +1,7 @@
 """Shared fixtures and mock factories for all tests. No API key required."""
 from __future__ import annotations
 
-import json
-from typing import Optional
-from unittest.mock import AsyncMock, MagicMock
-
 import pytest
-
-from extraction_pipeline.schemas.extraction import (
-    ConfidenceScores,
-    DocumentType,
-    ExtractedDocument,
-)
 
 
 # ── Sample document texts ────────────────────────────────────────────────────
@@ -57,75 +47,12 @@ This filing does not include invoice information.
 LONG_TEXT = ("A" * 100 + "\n") * 300  # ~30k chars, will trigger chunking
 
 
-# ── Raw extraction dict factories ────────────────────────────────────────────
-
-def make_raw_extraction(
-    document_id: str = "doc-001",
-    document_type: str = "invoice",
-    document_type_other_detail=None,
-    title=None,
-    author=None,
-    publication_date="2024-07-15",
-    invoice_total=4592.50,
-    currency="USD",
-    citations=None,
-    overall_confidence=0.95,
-    doc_type_conf=0.95,
-    title_conf=None,
-    author_conf=None,
-    date_conf=0.99,
-    total_conf=0.97,
-    citations_conf=None,
-) -> dict:
-    return {
-        "document_id": document_id,
-        "document_type": document_type,
-        "document_type_other_detail": document_type_other_detail,
-        "title": title,
-        "author": author,
-        "publication_date": publication_date,
-        "invoice_total": invoice_total,
-        "currency": currency,
-        "citations": citations,
-        "confidence_scores": {
-            "overall": overall_confidence,
-            "document_type": doc_type_conf,
-            "title": title_conf,
-            "author": author_conf,
-            "publication_date": date_conf,
-            "invoice_total": total_conf,
-            "citations": citations_conf,
-        },
-    }
-
-
-def make_extracted_document(**kwargs) -> ExtractedDocument:
-    raw = make_raw_extraction(**kwargs)
-    return ExtractedDocument.model_validate(raw)
-
-
-# ── Mock ExtractionEngine factories ──────────────────────────────────────────
-
-def make_mock_engine(return_values: list[dict]) -> MagicMock:
-    """
-    Returns a mock ExtractionEngine whose extract() returns each dict in sequence.
-    If the sequence is exhausted, raises StopAsyncIteration.
-    """
-    engine = MagicMock()
-    call_count = {"n": 0}
-
-    async def mock_extract(*args, **kwargs):
-        idx = call_count["n"]
-        call_count["n"] += 1
-        if idx >= len(return_values):
-            raise RuntimeError("mock engine exhausted")
-        result = return_values[idx]
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    engine.extract = mock_extract
-    return engine
+# Factories live in extraction_pipeline/testing.py so main.py's offline demos can use them too.
+from extraction_pipeline.testing import (  # noqa: E402,F401  (re-exported for tests)
+    make_extracted_document,
+    make_mock_engine,
+    make_raw_extraction,
+)
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────────

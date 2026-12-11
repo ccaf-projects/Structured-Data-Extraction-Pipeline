@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import pytest
 
-from extraction_pipeline.schemas.extraction import DocumentType, ExtractedDocument
 from extraction_pipeline.tests.conftest import make_extracted_document, make_mock_engine
 from extraction_pipeline.validation.orchestrator import ValidationRetryOrchestrator
 

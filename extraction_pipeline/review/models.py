@@ -13,6 +13,7 @@ class ReviewQueueResponse(BaseModel):
     overall_confidence: float
     flagged_fields: list[str]
     extracted_data: dict
+    error_messages: list[str] = []
 
 
 class ReviewSubmitRequest(BaseModel):
@@ -24,7 +25,6 @@ class ReviewSubmitRequest(BaseModel):
 class ReviewSubmitResponse(BaseModel):
     document_id: str
     decision: ReviewDecision
-    acknowledged: bool = True
 
 
 class DashboardMetrics(BaseModel):
