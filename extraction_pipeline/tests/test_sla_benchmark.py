@@ -7,10 +7,8 @@ from __future__ import annotations
 
 import random
 
-import pytest
-
 from extraction_pipeline.batch.sla_analyzer import SLAAnalyzer
-from extraction_pipeline.schemas.batch import BatchJob, BatchResult, SLAReport
+from extraction_pipeline.schemas.batch import BatchJob, BatchResult
 from extraction_pipeline import config
 
 

@@ -1,6 +1,6 @@
 """
 Claude (Anthropic) extraction engine — the same extract() contract as the OpenAI
-ExtractionEngine, so the orchestrator and batch path work with either provider.
+OpenAIExtractionEngine, so the orchestrator and batch path work with either provider.
 
 Claude Opus 5.5 rejects a forced tool_choice, so instead of a forced tool call this
 uses structured outputs (output_config.format), which constrains the reply to the
@@ -15,7 +15,7 @@ from typing import Optional
 import anthropic
 
 from extraction_pipeline import config
-from extraction_pipeline.extraction.engine import ExtractionResponseError
+from extraction_pipeline.extraction.base import ExtractionResponseError
 from extraction_pipeline.extraction.prompts import RETRY_PROMPT_TEMPLATE, SYSTEM_PROMPT
 from extraction_pipeline.extraction.tool_schema import EXTRACTION_JSON_SCHEMA
 

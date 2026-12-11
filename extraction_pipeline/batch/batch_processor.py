@@ -16,8 +16,8 @@ import openai
 
 from extraction_pipeline import config
 from extraction_pipeline.batch.batch_poller import BatchPoller
-from extraction_pipeline.extraction.engine import (
-    ExtractionEngine,
+from extraction_pipeline.extraction.openai_engine import (
+    OpenAIExtractionEngine,
     ExtractionResponseError,
     parse_tool_arguments,
 )
@@ -150,11 +150,11 @@ class BatchProcessor(BaseBatchProcessor):
     def __init__(
         self,
         client: Optional[openai.AsyncOpenAI] = None,
-        engine: Optional[ExtractionEngine] = None,
+        engine: Optional[OpenAIExtractionEngine] = None,
         few_shot_library: Optional[FewShotLibrary] = None,
     ) -> None:
         self._client = client or openai.AsyncOpenAI(api_key=config.OPENAI_API_KEY)
-        self._engine = engine or ExtractionEngine(self._client)
+        self._engine = engine or OpenAIExtractionEngine(self._client)
         self._few_shot = few_shot_library or FewShotLibrary()
         self._poller = BatchPoller(self._client)
         self._submitted_ids: dict[str, list[str]] = {}

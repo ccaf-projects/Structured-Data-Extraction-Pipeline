@@ -57,7 +57,4 @@ class ExtractionMetrics(BaseModel):
     final_status: str
     processing_time_ms: int = 0
     retry_count: int = 0
-    validation_errors: list[str] = []
-    review_required: bool = False
-    review_reason: list[str] = []
     confidence_distribution: dict = {}

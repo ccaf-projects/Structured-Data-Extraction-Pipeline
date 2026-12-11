@@ -11,7 +11,7 @@ from extraction_pipeline import config
 from extraction_pipeline.schemas.review import ReviewQueueItem, ReviewRoute
 
 try:
-    import redis.asyncio as aioredis
+    import redis.asyncio as redis_asyncio
     _REDIS_AVAILABLE = True
 except ImportError:
     _REDIS_AVAILABLE = False
@@ -29,10 +29,10 @@ class ReviewQueueManager:
         self._client: Optional[object] = None
 
     async def _get_client(self):
-        if not _REDIS_AVAILABLE:
-            raise RuntimeError("redis package not installed. Run: pip install redis")
         if self._client is None:
-            self._client = aioredis.from_url(self._redis_url)
+            if not _REDIS_AVAILABLE:
+                raise RuntimeError("redis package not installed. Run: pip install redis")
+            self._client = redis_asyncio.from_url(self._redis_url)
         return self._client
 
     async def enqueue(self, item: ReviewQueueItem) -> None:
@@ -62,5 +62,4 @@ class ReviewQueueManager:
         for item_bytes in items:
             data = json.loads(item_bytes)
             if data.get("document_id") == document_id:
-                await client.zrem(key, item_bytes)
-                break
+                await client.zrem(key, item_bytes)  # every copy, e.g. from a re-run

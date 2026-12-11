@@ -9,7 +9,7 @@ import copy
 import pytest
 
 from extraction_pipeline import config
-from extraction_pipeline.extraction.engine import ExtractionResponseError
+from extraction_pipeline.extraction.base import ExtractionResponseError
 from extraction_pipeline.schemas.validation import FailureMode
 from extraction_pipeline.tests.conftest import make_raw_extraction
 from extraction_pipeline.validation.json_schema_validator import validate_json_schema

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import jsonschema
 from jsonschema import Draft202012Validator
 
 from extraction_pipeline.extraction.tool_schema import EXTRACTION_JSON_SCHEMA

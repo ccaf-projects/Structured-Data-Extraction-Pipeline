@@ -21,7 +21,8 @@ import time
 from typing import Optional
 
 from extraction_pipeline import config
-from extraction_pipeline.extraction.engine import ExtractionEngine, ExtractionResponseError
+from extraction_pipeline.extraction.base import ExtractionResponseError
+from extraction_pipeline.extraction.base import Extractor
 from extraction_pipeline.extraction.factory import create_engine
 from extraction_pipeline.extraction.few_shot import FewShotLibrary
 from extraction_pipeline.schemas.extraction import ExtractedDocument
@@ -56,17 +57,14 @@ class MaxRetriesExceededError(Exception):
         )
 
 
-def _classify_failure(result: ValidationResult, document_text: str) -> RetryClassification:
+def _classify_failure(result: ValidationResult) -> RetryClassification:
     """
-    Determine if a failure is retry-resolvable or non-resolvable.
-    Non-resolvable: missing_required_field when the data is provably absent from the doc.
-    Everything else is retry-resolvable (format errors, type errors, enum mismatches).
+    A required key the model omitted is non-resolvable: fail fast rather than retry.
+    Everything else (format, type, enum, semantic rule, unusable reply) is retried
+    with the error messages as feedback.
     """
     if FailureMode.missing_required_field in result.failure_modes:
         return RetryClassification.non_resolvable
-    # Heuristic: if the error message mentions a field that is definitely absent
-    # from the document (no keywords present), classify as non_resolvable.
-    # For simplicity, format-level errors are always retry-resolvable.
     return RetryClassification.retry_resolvable
 
 
@@ -141,8 +139,8 @@ def _merge_extractions(extractions: list[dict]) -> dict:
     return merged
 
 
-def _validate_all(
-    raw_dict: dict, attempt: int
+def validate_extraction(
+    raw_dict: dict, attempt: int = 1
 ) -> tuple[ValidationResult, Optional[ExtractedDocument]]:
     """Run the three validation layers in order, stopping at the first failure."""
     result = validate_json_schema(raw_dict, attempt)
@@ -160,7 +158,7 @@ def _validate_all(
 class ValidationRetryOrchestrator:
     def __init__(
         self,
-        engine: Optional[ExtractionEngine] = None,
+        engine: Optional[Extractor] = None,
         few_shot_library: Optional[FewShotLibrary] = None,
     ) -> None:
         self._engine = engine or create_engine()
@@ -202,7 +200,7 @@ class ValidationRetryOrchestrator:
                     attempt=attempt,
                 )
             else:
-                result, doc = _validate_all(raw_dict, attempt)
+                result, doc = validate_extraction(raw_dict, attempt)
 
             if result.passed and doc is not None:
                 if attempt > 1:
@@ -214,7 +212,7 @@ class ValidationRetryOrchestrator:
                 return doc, metrics
 
             metrics.validation_failures += 1
-            if _classify_failure(result, document_text) == RetryClassification.non_resolvable:
+            if _classify_failure(result) == RetryClassification.non_resolvable:
                 metrics.non_resolvable_failures += 1
                 metrics.final_status = "non_resolvable"
                 raise NonResolvableExtractionError(document_id, result)
@@ -235,13 +233,15 @@ class ValidationRetryOrchestrator:
     ) -> dict:
         """One extraction attempt: a single call, or one call per chunk merged."""
         if len(chunks) == 1:
-            return await self._engine.extract(
+            raw = await self._engine.extract(
                 document_id=document_id,
                 document_text=chunks[0],
                 few_shot_messages=few_shot_msgs,
                 error_feedback=error_feedback,
                 attempt_number=attempt,
             )
+            raw["document_id"] = document_id  # the caller's id is authoritative
+            return raw
         results = await asyncio.gather(
             *(
                 self._engine.extract(
