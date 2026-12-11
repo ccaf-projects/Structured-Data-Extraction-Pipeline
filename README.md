@@ -1,6 +1,6 @@
 # Structured Data Extraction Pipeline
 
-An AI-powered document extraction pipeline that uses OpenAI's tool-use API to extract structured data from unstructured documents (invoices, research papers, and more). Features a 3-layer validation stack, confidence-based routing, retry orchestration, and batch processing with SLA analytics.
+An AI-powered document extraction pipeline that uses OpenAI or Claude (selectable with `LLM_PROVIDER`) to extract structured data from unstructured documents (invoices, research papers, and more). Features a 3-layer validation stack, confidence-based routing, retry orchestration, and batch processing with SLA analytics.
 
 ## Architecture
 
@@ -12,7 +12,7 @@ Input Documents (PDFs, text, scans)
 │            ValidationRetryOrchestrator                               │
 │   ┌──────────────┐   ┌───────────────┐   ┌──────────────────────┐  │
 │   │FewShotLibrary│   │ExtractionEngine│   │Chunk if oversized    │  │
-│   │ 6 examples   │──►│OpenAI tool-use │   │(>6000 tokens)        │  │
+│   │ 6 examples   │──►│OpenAI / Claude │   │(>6000 tokens)        │  │
 │   │ (keyword sel)│   │strict=True     │   └──────────────────────┘  │
 │   └──────────────┘   └───────┬───────┘                             │
 │                               │ raw_dict                            │
@@ -46,17 +46,17 @@ Input Documents (PDFs, text, scans)
              (audit_log)         (queue:qa)        (queue:hr)
 ```
 
-**Batch path** (100 docs): `BatchProcessor` → OpenAI Batch API → poll with exponential backoff → recover failed items → `SLAAnalyzer` (pandas) reports P50/P95/P99 latency, throughput/hr, and pass rate.
+**Batch path** (100 docs): `BatchProcessor` (OpenAI Batch API) or `ClaudeBatchProcessor` (Claude Message Batches API) → poll with exponential backoff → recover failed items → `SLAAnalyzer` (pandas) reports P50/P95/P99 latency, throughput/hr, and pass rate.
 
 ## Features
 
-- **Tool-use extraction** — OpenAI function calling with `strict=True` for guaranteed schema adherence
+- **Two providers** — OpenAI (`strict=True` function calling) or Claude Opus 5.5 (structured JSON outputs), chosen with `LLM_PROVIDER` or `--provider`
 - **Few-shot selection** — keyword-based retrieval of up to 6 examples to improve accuracy
 - **3-layer validation** — JSON Schema + Pydantic v2 + semantic business rules
 - **Smart retry** — classifies failures as resolvable (retry) or non-resolvable (raise), up to 3 attempts
 - **Chunking** — documents exceeding 6,000 tokens are split and merged automatically
 - **Confidence routing** — auto-approve, QA sample, or human review based on per-field scores
-- **Batch processing** — OpenAI Batch API with recovery for failed items
+- **Batch processing** — OpenAI Batch API or Claude Message Batches API, with recovery for failed items
 - **SLA analytics** — P50/P95/P99 latency, throughput/hr, pass rate via pandas
 - **Review queues** — FastAPI endpoints backed by Redis sorted sets
 - **Audit logging** — PostgreSQL audit trail for all extraction runs
@@ -82,7 +82,7 @@ main.py                 # CLI entry point
 - Python 3.11+
 - PostgreSQL (for audit log and analytics)
 - Redis (for review queues)
-- OpenAI API key (for live extraction; most demos run without one)
+- An OpenAI API key or Anthropic credentials for live extraction (most demos run without either). For Claude, run `ant auth login` or set `ANTHROPIC_API_KEY`.
 
 ## Setup
 
@@ -101,7 +101,7 @@ cp .env.example .env
 # Show architecture diagram
 python main.py --architecture
 
-# Run single-document extraction (requires OPENAI_API_KEY)
+# Run single-document extraction (live API call; add --provider anthropic for Claude)
 python main.py --demo
 
 # Demonstrate retry loop with a simulated bad date field
@@ -110,7 +110,7 @@ python main.py --retry-demo
 # Compare extraction accuracy with and without few-shot examples
 python main.py --few-shot-compare
 
-# Run a 5-document batch (requires OPENAI_API_KEY)
+# Run a 5-document batch (live API call; add --provider anthropic for Claude)
 python main.py --batch
 
 # SLA benchmark on 100 mock results (no API key needed)
@@ -147,7 +147,11 @@ Tests cover: confidence routing, few-shot accuracy, retry/correction logic, batc
 
 | Variable | Required | Description |
 |---|---|---|
-| `OPENAI_API_KEY` | For live extraction | OpenAI API key |
+| `LLM_PROVIDER` | No | `openai` (default) or `anthropic` |
+| `OPENAI_API_KEY` | For OpenAI extraction | OpenAI API key |
+| `ANTHROPIC_API_KEY` | For Claude extraction | Or use `ant auth login` instead |
+| `ANTHROPIC_MODEL` / `ANTHROPIC_BATCH_MODEL` | No | Default `claude-opus-5-5` |
+| `ANTHROPIC_EFFORT` | No | `low`–`max`, default `medium` |
 | `OPENAI_MODEL` | No | Override default model (`gpt-4o`) |
 | `OPENAI_BATCH_MODEL` | No | Override batch model (`gpt-4o-mini`) |
 | `DATABASE_URL` | For persistence | PostgreSQL connection string |

@@ -22,6 +22,7 @@ from typing import Optional
 
 from extraction_pipeline import config
 from extraction_pipeline.extraction.engine import ExtractionEngine, ExtractionResponseError
+from extraction_pipeline.extraction.factory import create_engine
 from extraction_pipeline.extraction.few_shot import FewShotLibrary
 from extraction_pipeline.schemas.extraction import ExtractedDocument
 from extraction_pipeline.schemas.validation import (
@@ -162,7 +163,7 @@ class ValidationRetryOrchestrator:
         engine: Optional[ExtractionEngine] = None,
         few_shot_library: Optional[FewShotLibrary] = None,
     ) -> None:
-        self._engine = engine or ExtractionEngine()
+        self._engine = engine or create_engine()
         self._few_shot = few_shot_library or FewShotLibrary()
 
     async def extract_with_retry(

@@ -2,10 +2,11 @@
 CLI entry point for the Structured Data Extraction Pipeline.
 
 Usage:
-  python main.py --demo              Run single-doc extraction demo (requires OPENAI_API_KEY)
+  python main.py --demo              Run single-doc extraction demo (live API call)
   python main.py --retry-demo        Demonstrate retry loop with simulated bad date
   python main.py --few-shot-compare  Compare extraction with/without few-shot examples
-  python main.py --batch             Run a 5-doc batch (requires OPENAI_API_KEY)
+  python main.py --batch             Run a 5-doc batch (live API call)
+  --provider openai|anthropic        LLM for --demo/--batch (default: LLM_PROVIDER, else openai)
   python main.py --benchmark         SLA benchmark on 100 mock results (no API key needed)
   python main.py --architecture      Print ASCII architecture diagram
 """
@@ -92,18 +93,24 @@ ARCHITECTURE_DIAGRAM = """
 """
 
 
-async def demo_mode() -> None:
-    print("\n── Single Document Extraction Demo ─────────────────────────────")
-    from extraction_pipeline.extraction.engine import ExtractionEngine
-    import openai
+def _credentials_ok(provider: str) -> bool:
     from extraction_pipeline import config
 
-    if not config.OPENAI_API_KEY:
+    if provider == "openai" and not config.OPENAI_API_KEY:
         print("[ERROR] OPENAI_API_KEY not set. Set it in .env or environment.")
+        return False
+    # The Anthropic SDK finds ANTHROPIC_API_KEY or an `ant auth login` profile itself.
+    return True
+
+
+async def demo_mode(provider: str) -> None:
+    print(f"\n── Single Document Extraction Demo ({provider}) ──────────────────")
+    from extraction_pipeline.extraction.factory import create_engine
+
+    if not _credentials_ok(provider):
         return
 
-    client = openai.AsyncOpenAI(api_key=config.OPENAI_API_KEY)
-    orchestrator = ValidationRetryOrchestrator(engine=ExtractionEngine(client))
+    orchestrator = ValidationRetryOrchestrator(engine=create_engine(provider))
 
     documents = [
         ("doc-demo-invoice", "Invoice #INV-001\nDate: 2024-07-15\nInvoice Total: USD 4,592.50"),
@@ -249,12 +256,40 @@ async def benchmark_mode() -> None:
     print()
 
 
+async def batch_mode(provider: str) -> None:
+    print(f"\n── Batch Extraction Demo ({provider}, 5 documents) ───────────────")
+    from extraction_pipeline.batch.factory import create_batch_processor
+    from extraction_pipeline.schemas.batch import BatchRequest
+
+    if not _credentials_ok(provider):
+        return
+
+    texts = [
+        "Invoice #INV-101\nDate: 2024-07-15\nInvoice Total: USD 1,250.00",
+        "Invoice #INV-102\nBill To: Acme Corp\nAmount Due: EUR 980.40",
+        "SERVICE AGREEMENT\nThis Agreement is entered into as of 14 February 2025 by TechCorp Inc.",
+        "Deep Learning Survey\nAuthors: A. Rivera\nPublished: 2023-05-01\nAbstract: We survey...",
+        "Meeting notes: discussed the roadmap. No dates or totals recorded.",
+    ]
+    documents = [
+        BatchRequest(custom_id=f"batch-doc-{i}", document_id=f"batch-doc-{i}", document_text=t)
+        for i, t in enumerate(texts, start=1)
+    ]
+    job, recovery = await create_batch_processor(provider).process_batch(documents)
+    for result in job.results:
+        status = "ok" if result.success else f"FAILED ({result.error_type})"
+        print(f"  {result.custom_id:<12} {status}")
+    print(SLAAnalyzer().analyze(job, recovery).print_table())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Structured Data Extraction Pipeline CLI")
-    parser.add_argument("--demo", action="store_true", help="Run live extraction demo (requires OPENAI_API_KEY)")
+    parser.add_argument("--demo", action="store_true", help="Run live extraction demo (live API call)")
     parser.add_argument("--retry-demo", action="store_true", help="Demonstrate retry loop correction")
     parser.add_argument("--few-shot-compare", action="store_true", help="Compare extraction accuracy with/without few-shot")
-    parser.add_argument("--batch", action="store_true", help="Run 5-doc batch (requires OPENAI_API_KEY)")
+    parser.add_argument("--batch", action="store_true", help="Run 5-doc batch (live API call)")
+    parser.add_argument("--provider", choices=["openai", "anthropic"], default=None,
+                        help="LLM provider for --demo/--batch (default: LLM_PROVIDER env, else openai)")
     parser.add_argument("--benchmark", action="store_true", help="SLA benchmark on 100 mock results")
     parser.add_argument("--architecture", action="store_true", help="Print architecture diagram")
     args = parser.parse_args()
@@ -263,8 +298,13 @@ def main() -> None:
         print(ARCHITECTURE_DIAGRAM)
         return
 
+    from extraction_pipeline.extraction.factory import resolve_provider
+    provider = resolve_provider(args.provider)
+
     if args.demo:
-        asyncio.run(demo_mode())
+        asyncio.run(demo_mode(provider))
+    elif args.batch:
+        asyncio.run(batch_mode(provider))
     elif args.retry_demo:
         asyncio.run(retry_demo_mode())
     elif args.few_shot_compare:
