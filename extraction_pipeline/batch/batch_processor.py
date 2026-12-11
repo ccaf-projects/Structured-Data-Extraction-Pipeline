@@ -97,7 +97,56 @@ def _parse_entry(entry: dict, batch) -> BatchResult:
     )
 
 
-class BatchProcessor:
+class BaseBatchProcessor:
+    """Provider-neutral recovery flow; subclasses implement submit and poll."""
+
+    async def submit_batch(self, documents: list[BatchRequest]) -> str:
+        raise NotImplementedError
+
+    async def poll_until_complete(self, batch_id: str) -> BatchJob:
+        raise NotImplementedError
+
+    async def recover_failed(
+        self,
+        failed_custom_ids: list[str],
+        original_documents: dict[str, BatchRequest],
+    ) -> Optional[str]:
+        """Re-submit failed jobs as a new mini-batch. Returns new batch_id or None."""
+        if not failed_custom_ids:
+            return None
+        failed_docs = [
+            original_documents[cid]
+            for cid in failed_custom_ids
+            if cid in original_documents
+        ]
+        if not failed_docs:
+            return None
+        return await self.submit_batch(failed_docs)
+
+    async def process_batch(
+        self, documents: list[BatchRequest]
+    ) -> tuple[BatchJob, Optional[BatchJob]]:
+        """
+        Full pipeline: submit → poll → recover failed.
+        Returns (primary_job, recovery_job | None).
+        """
+        batch_id = await self.submit_batch(documents)
+        job = await self.poll_until_complete(batch_id)
+
+        recovery_job: Optional[BatchJob] = None
+        if job.failed_custom_ids:
+            doc_map = {d.custom_id: d for d in documents}
+            recovery_batch_id = await self.recover_failed(job.failed_custom_ids, doc_map)
+            if recovery_batch_id:
+                job.recovery_batch_id = recovery_batch_id
+                recovery_job = await self.poll_until_complete(recovery_batch_id)
+
+        return job, recovery_job
+
+
+class BatchProcessor(BaseBatchProcessor):
+    """OpenAI Batch API implementation."""
+
     def __init__(
         self,
         client: Optional[openai.AsyncOpenAI] = None,
@@ -176,40 +225,3 @@ class BatchProcessor:
             results=results,
             failed_custom_ids=failed_ids,
         )
-
-    async def recover_failed(
-        self,
-        failed_custom_ids: list[str],
-        original_documents: dict[str, BatchRequest],
-    ) -> Optional[str]:
-        """Re-submit failed jobs as a new mini-batch. Returns new batch_id or None."""
-        if not failed_custom_ids:
-            return None
-        failed_docs = [
-            original_documents[cid]
-            for cid in failed_custom_ids
-            if cid in original_documents
-        ]
-        if not failed_docs:
-            return None
-        return await self.submit_batch(failed_docs)
-
-    async def process_batch(
-        self, documents: list[BatchRequest]
-    ) -> tuple[BatchJob, Optional[BatchJob]]:
-        """
-        Full pipeline: submit → poll → recover failed.
-        Returns (primary_job, recovery_job | None).
-        """
-        batch_id = await self.submit_batch(documents)
-        job = await self.poll_until_complete(batch_id)
-
-        recovery_job: Optional[BatchJob] = None
-        if job.failed_custom_ids:
-            doc_map = {d.custom_id: d for d in documents}
-            recovery_batch_id = await self.recover_failed(job.failed_custom_ids, doc_map)
-            if recovery_batch_id:
-                job.recovery_batch_id = recovery_batch_id
-                recovery_job = await self.poll_until_complete(recovery_batch_id)
-
-        return job, recovery_job

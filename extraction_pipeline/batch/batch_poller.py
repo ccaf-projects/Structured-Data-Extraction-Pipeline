@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import openai
 
@@ -18,9 +18,26 @@ class BatchPollTimeoutError(Exception):
         )
 
 
+_OPENAI_TERMINAL = {"completed", "failed", "cancelled", "expired"}
+
+
 class BatchPoller:
-    def __init__(self, client: Optional[openai.AsyncOpenAI] = None) -> None:
-        self._client = client or openai.AsyncOpenAI(api_key=config.OPENAI_API_KEY)
+    """
+    Polls a batch with exponential backoff. Defaults to the OpenAI Batch API;
+    pass `retrieve` and `is_terminal` to poll another provider's batches.
+    """
+
+    def __init__(
+        self,
+        client: Optional[openai.AsyncOpenAI] = None,
+        retrieve: Optional[Callable[[str], Awaitable[Any]]] = None,
+        is_terminal: Optional[Callable[[Any], bool]] = None,
+    ) -> None:
+        if retrieve is None:
+            client = client or openai.AsyncOpenAI(api_key=config.OPENAI_API_KEY)
+            retrieve = client.batches.retrieve
+        self._retrieve = retrieve
+        self._is_terminal = is_terminal or (lambda batch: batch.status in _OPENAI_TERMINAL)
 
     async def poll(self, batch_id: str) -> object:
         """
@@ -28,16 +45,16 @@ class BatchPoller:
         BatchPollTimeoutError after config.BATCH_POLL_TIMEOUT_SECS of waiting.
         """
         interval = config.BATCH_POLL_INTERVAL_SECS
-        terminal_statuses = {"completed", "failed", "cancelled", "expired"}
         waited = 0.0
 
         while True:
-            batch = await self._client.batches.retrieve(batch_id)
-            if batch.status in terminal_statuses:
+            batch = await self._retrieve(batch_id)
+            if self._is_terminal(batch):
                 return batch
             remaining = config.BATCH_POLL_TIMEOUT_SECS - waited
             if remaining <= 0:
-                raise BatchPollTimeoutError(batch_id, waited, batch.status)
+                status = getattr(batch, "status", None) or getattr(batch, "processing_status", "?")
+                raise BatchPollTimeoutError(batch_id, waited, status)
             sleep_for = min(interval, remaining)
             await asyncio.sleep(sleep_for)
             waited += sleep_for

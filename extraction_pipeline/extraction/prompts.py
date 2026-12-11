@@ -41,5 +41,5 @@ Correction rules:
 - Do not invent missing data.
 - Correct only the fields with errors listed above.
 - Leave all other fields unchanged from your previous correct extraction.
-- Return corrected JSON only via the extract_document function call.
+- Return the complete corrected extraction in the required JSON format.
 """
