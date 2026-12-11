@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import math
 import time
 from typing import Optional
 
@@ -93,6 +94,18 @@ _MERGE_GROUPS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _is_score(value) -> bool:
+    """A finite number (bools excluded). Raw model output can hold anything."""
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    )
+
+
+def _as_score(value) -> float:
+    """A raw model score as a comparable number; anything unusable counts as 0."""
+    return float(value) if _is_score(value) else 0.0
+
+
 def _merge_extractions(extractions: list[dict]) -> dict:
     """
     Merge chunk extractions. Each field group takes the value from the most confident
@@ -102,23 +115,30 @@ def _merge_extractions(extractions: list[dict]) -> dict:
     if len(extractions) == 1:
         return merged
 
-    scores = merged.setdefault("confidence_scores", {})
+    if not isinstance(merged.get("confidence_scores"), dict):
+        merged["confidence_scores"] = {}  # schema validation reports the missing scores
+    scores = merged["confidence_scores"]
     for extraction in extractions[1:]:
-        new_scores = extraction.get("confidence_scores") or {}
+        new_scores = extraction.get("confidence_scores")
+        if not isinstance(new_scores, dict):
+            new_scores = {}
 
         for score_key, fields in _MERGE_GROUPS.items():
             lead = fields[0]
             if extraction.get(lead) is None:
                 continue
-            new_conf = new_scores.get(score_key) or 0.0
-            current_conf = scores.get(score_key) or 0.0
+            new_conf = _as_score(new_scores.get(score_key))
+            current_conf = _as_score(scores.get(score_key))
             if merged.get(lead) is None or new_conf > current_conf:
                 for field in fields:
                     merged[field] = copy.deepcopy(extraction.get(field))
                 scores[score_key] = new_scores.get(score_key)
 
         new_citations = extraction.get("citations")
-        if new_citations:
+        # Only union real lists: list("a string") would split it into characters.
+        if new_citations and isinstance(new_citations, list) and isinstance(
+            merged.get("citations") or [], list
+        ):
             had_citations = bool(merged.get("citations"))
             combined = list(merged.get("citations") or [])
             for citation in new_citations:
@@ -128,21 +148,42 @@ def _merge_extractions(extractions: list[dict]) -> dict:
             confs = [new_scores.get("citations")]
             if had_citations:
                 confs.append(scores.get("citations"))
-            confs = [c for c in confs if c is not None]
+            confs = [c for c in confs if _is_score(c)]
             scores["citations"] = min(confs) if confs else None
 
-    # overall = min of non-null field scores
-    field_scores = [v for k, v in scores.items() if k != "overall" and v is not None]
-    if field_scores:
-        scores["overall"] = min(field_scores)
+    overall = compute_overall(scores)
+    if overall is not None:
+        scores["overall"] = overall
 
     return merged
+
+
+def compute_overall(scores: dict) -> Optional[float]:
+    """
+    The routing score: the minimum of the non-null CRITICAL_FIELDS scores, so a shaky
+    non-critical field (say citations) can't drag a clean document into review. Falls
+    back to the minimum of all field scores when no critical field was scored. The
+    router separately keeps any document with a field below the QA threshold out of
+    auto_approve. Returns None when there are no usable field scores at all.
+
+    Also runs on unvalidated chunk output, so anything that isn't a finite number
+    (null, a string, a bool, NaN) is ignored rather than allowed to raise.
+    """
+    if not isinstance(scores, dict):
+        return None
+    field_scores = {k: float(v) for k, v in scores.items() if k != "overall" and _is_score(v)}
+    critical = [v for k, v in field_scores.items() if k in config.CRITICAL_FIELDS]
+    pool = critical or list(field_scores.values())
+    return min(pool) if pool else None
 
 
 def validate_extraction(
     raw_dict: dict, attempt: int = 1
 ) -> tuple[ValidationResult, Optional[ExtractedDocument]]:
-    """Run the three validation layers in order, stopping at the first failure."""
+    """
+    Run the three validation layers in order, stopping at the first failure. On success
+    the model's self-reported overall is replaced by compute_overall's.
+    """
     result = validate_json_schema(raw_dict, attempt)
     if not result.passed:
         return result, None
@@ -152,6 +193,9 @@ def validate_extraction(
     result = validate_semantic(doc, attempt)
     if not result.passed:
         return result, None
+    overall = compute_overall(doc.confidence_scores.model_dump())
+    if overall is not None:
+        doc.confidence_scores.overall = overall
     return result, doc
 
 

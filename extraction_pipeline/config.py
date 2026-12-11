@@ -31,4 +31,11 @@ CONFIDENCE_QA_SAMPLE: float = 0.65
 
 SLA_TARGET_P95_SECS: int = 30
 
+# overall confidence = min of these fields' scores (validation/orchestrator.py::compute_overall)
 CRITICAL_FIELDS: list[str] = ["invoice_total", "document_type", "author"]
+
+# Calibration report (routing/calibration.py): suggest the lowest auto-approve threshold
+# at which reviewed critical-field scores were right at least this often, on enough samples.
+CALIBRATION_TARGET_ACCURACY: float = 0.98
+CALIBRATION_MIN_SAMPLES: int = 30
+CALIBRATION_BUCKETS: list[float] = [0.0, 0.5, 0.65, 0.8, 0.9, 0.95, 1.0]

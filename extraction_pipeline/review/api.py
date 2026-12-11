@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 
 from extraction_pipeline.review.models import (
     DashboardMetrics,
@@ -12,6 +13,8 @@ from extraction_pipeline.review.models import (
     ReviewSubmitResponse,
 )
 from extraction_pipeline.review.queue import ReviewQueueManager
+from extraction_pipeline.routing.calibration import CalibrationReport, build_report
+from extraction_pipeline.routing.calibration import load_rows as _load_calibration_rows
 from extraction_pipeline.schemas.review import ReviewRoute
 from extraction_pipeline.storage.audit_log import AuditLogger
 
@@ -59,6 +62,19 @@ async def submit_review(document_id: str, body: ReviewSubmitRequest) -> ReviewSu
     for route in (ReviewRoute.human_review, ReviewRoute.qa_sample):
         await _queue.remove(route, document_id)
     return ReviewSubmitResponse(document_id=document_id, decision=body.decision)
+
+
+@app.get("/analytics/calibration", response_model=CalibrationReport)
+async def get_calibration(
+    since_days: Optional[int] = Query(None, ge=1, le=3650, description="Only reviews from the last N days"),
+) -> CalibrationReport:
+    """How often reviewers found each confidence band right, and a suggested threshold."""
+    try:
+        rows = await _load_calibration_rows(since_days=since_days)
+    except Exception as exc:
+        logger.warning("Calibration rows not loaded: %s", exc)
+        raise HTTPException(status_code=503, detail="Review data unavailable.") from exc
+    return build_report(rows)
 
 
 @app.get("/analytics/dashboard", response_model=DashboardMetrics)
