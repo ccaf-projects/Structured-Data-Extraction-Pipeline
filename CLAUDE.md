@@ -13,7 +13,7 @@ pytest extraction_pipeline/tests/test_pipeline.py::test_failed_extraction_goes_t
 pytest -k chunk                          # by keyword
 
 python main.py                           # offline demos (--retry-demo, --benchmark); --architecture prints the flow
-python main.py --demo | --batch [--provider openai|anthropic]   # live API calls
+python main.py --demo | --batch | --file samples/*.txt [--provider openai|anthropic]   # live API calls
 python main.py --init-db                 # create Postgres tables
 
 uvicorn extraction_pipeline.review.api:app --reload
@@ -23,7 +23,7 @@ There's no linter or formatter configured. The tests need no API key, Postgres o
 
 ## Architecture
 
-`pipeline.py::ExtractionPipeline` is the entry point: orchestrator → `ConfidenceRouter` → `AuditLogger` (Postgres) → `ReviewQueueManager` (Redis, qa_sample and human_review only). A document that never validates, or whose provider call fails (rate limit, timeout, 5xx, connection), goes to human_review with `error_messages` instead of raising. Configuration errors (authentication, permission, unknown model, listed in `_CONFIGURATION_ERRORS`) do raise, since they would fail every document. Documents are always stored under the caller's id: the orchestrator and `process_batch_results` overwrite whatever `document_id` the model echoed back. The storage classes raise their errors, and only the pipeline catches them, turning them into `PipelineResult.warnings` so a Postgres or Redis outage never stops extraction. `process_batch_results` runs batch output through the same `validate_extraction`, routing and persistence (a recovery result replaces the primary one), then writes the SLA report.
+`pipeline.py::ExtractionPipeline` is the entry point: orchestrator → `ConfidenceRouter` → `AuditLogger` (Postgres) → `ReviewQueueManager` (Redis, qa_sample and human_review only). A document that never validates, or whose provider call fails (rate limit, timeout, 5xx, connection), goes to human_review with `error_messages` instead of raising. Configuration errors (authentication, permission, unknown model, listed in `_CONFIGURATION_ERRORS`, plus an exhausted credit balance, matched by error code in `_is_configuration_error`) do raise, since they would fail every document. Documents are always stored under the caller's id: the orchestrator and `process_batch_results` overwrite whatever `document_id` the model echoed back. The storage classes raise their errors, and only the pipeline catches them, turning them into `PipelineResult.warnings` so a Postgres or Redis outage never stops extraction. `process_batch_results` runs batch output through the same `validate_extraction`, routing and persistence (a recovery result replaces the primary one), then writes the SLA report.
 
 **Providers.** `LLM_PROVIDER` or `--provider` selects one. `extraction/factory.py::create_engine` and `batch/factory.py::create_batch_processor` pick the implementation, and nothing after the engine depends on the provider. Engines implement `extraction/base.py::Extractor` (`async extract(...) -> dict`) and raise `ExtractionResponseError` for an unusable reply, which the orchestrator retries as `malformed_json`.
 - OpenAI (`openai_engine.py`, `batch/batch_processor.py::BatchProcessor`): a forced `strict=True` call to the `extract_document` tool. Few-shot examples are stored in this format: user, assistant `tool_call`, then a `tool` reply with the same id (the API rejects an unanswered tool call). Batch input is uploaded as JSONL; results come from both `output_file_id` and `error_file_id`.

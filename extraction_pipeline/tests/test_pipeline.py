@@ -205,6 +205,42 @@ async def test_configuration_error_stops_the_run():
     assert queue.items == [] and audit.failures == []
 
 
+def _openai_rate_limit(body):
+    import httpx
+    import openai
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    return openai.RateLimitError(
+        "429", response=httpx.Response(429, request=request), body=body)
+
+
+async def test_exhausted_credits_stop_the_run():
+    """An empty balance is a 429 too, but it fails every document: raise, don't queue."""
+    import openai
+
+    out_of_credits = _openai_rate_limit({
+        "message": "You have no credits remaining.",
+        "type": "insufficient_quota", "code": "credit_balance_exhausted",
+    })
+    pipeline, audit, queue, _ = _pipeline([out_of_credits])
+
+    with pytest.raises(openai.RateLimitError):
+        await pipeline.process("doc-6b", "text")
+    assert queue.items == [] and audit.failures == []
+
+
+async def test_ordinary_rate_limit_goes_to_human_review():
+    rate_limited = _openai_rate_limit({
+        "message": "Rate limit reached.", "type": "requests", "code": "rate_limit_exceeded",
+    })
+    pipeline, audit, queue, _ = _pipeline([rate_limited])
+
+    result = await pipeline.process("doc-6c", "text")
+
+    assert result.route == ReviewRoute.human_review
+    assert audit.failures[0]["failure_modes"] == ["provider_error"]
+
+
 async def test_non_resolvable_failure_logs_the_attempt_it_happened_on():
     format_error = make_raw_extraction(document_id="doc-7", publication_date="March 2024")
     missing_key = make_raw_extraction(document_id="doc-7")

@@ -7,7 +7,7 @@ ExtractionPipeline — the end-to-end entry point.
 Batch results take the same route after passing the same validation layers. A
 document that never produced a valid extraction, or whose provider call failed
 (rate limit, timeout, 5xx), goes to human_review with its errors instead of
-raising. Configuration errors (bad key, no access, unknown model) do raise, since
+raising. Configuration errors (bad key, no access, unknown model, no credit left) do raise, since
 they would fail every document. Documents are always stored under the caller's id.
 
 Storage is best-effort: if Postgres or Redis is down, the result still comes back,
@@ -65,6 +65,21 @@ def _configuration_errors() -> tuple[type[Exception], ...]:
 
 
 _CONFIGURATION_ERRORS = _configuration_errors()
+
+# An empty balance reaches us as a 429 RateLimitError (OpenAI) or a 402 (Anthropic),
+# so it is recognised by its error code rather than its class.
+_OUT_OF_CREDIT_CODES = frozenset({"insufficient_quota", "credit_balance_exhausted", "billing_error"})
+
+
+def _is_configuration_error(exc: Exception) -> bool:
+    if isinstance(exc, _CONFIGURATION_ERRORS):
+        return True
+    codes = {getattr(exc, "code", None), getattr(exc, "type", None)}
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        inner = body.get("error") if isinstance(body.get("error"), dict) else body
+        codes |= {inner.get("code"), inner.get("type")}
+    return not _OUT_OF_CREDIT_CODES.isdisjoint(codes)
 
 
 @dataclass
@@ -133,9 +148,9 @@ class ExtractionPipeline:
                 last.error_messages if last else [str(exc)],
                 attempt_count=last.attempt_number if last else 0,
             )
-        except _CONFIGURATION_ERRORS:
-            raise
         except Exception as exc:  # rate limit, timeout, 5xx, connection: this document only
+            if _is_configuration_error(exc):
+                raise
             return await self._handle_failure(
                 document_id, ["provider_error"], [f"{type(exc).__name__}: {exc}"],
             )
