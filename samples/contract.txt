@@ -1,0 +1,14 @@
+SOFTWARE SERVICES AGREEMENT
+
+This Software Services Agreement is entered into as of 1 March 2025
+by and between BrightPath Analytics Inc. ("Provider") and Meridian
+Health Group ("Client").
+
+1. Services. Provider will deliver data-pipeline consulting services
+   as described in Schedule A.
+2. Term. This Agreement runs for twelve (12) months from the
+   effective date.
+3. Fees. Client will pay a monthly fee of USD 8,500, invoiced
+   separately.
+
+Signed on behalf of BrightPath Analytics Inc.: Laura Chen, CEO

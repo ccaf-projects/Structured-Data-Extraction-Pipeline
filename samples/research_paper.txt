@@ -1,0 +1,17 @@
+Transformer Models for Low-Resource Machine Translation
+By: Dr. Priya Raman and Dr. Tomas Novak
+Published: 2023-11-20
+
+Abstract
+We evaluate transformer-based translation models on six low-resource
+language pairs and show that back-translation combined with subword
+regularisation improves BLEU scores by 4.1 points on average.
+
+1. Introduction
+Neural machine translation has advanced rapidly since the introduction
+of the transformer architecture [1]. Data scarcity remains the main
+obstacle for low-resource languages [2].
+
+References
+[1] Vaswani A, Shazeer N, Parmar N, et al. Attention Is All You Need. NeurIPS 2017.
+[2] Sennrich R, Haddow B, Birch A. Improving Neural Machine Translation Models with Monolingual Data. ACL 2016.

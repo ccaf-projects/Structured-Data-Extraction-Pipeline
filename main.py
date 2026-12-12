@@ -7,6 +7,7 @@ Command-line entry point for the Structured Data Extraction Pipeline.
   python main.py --architecture      Print the pipeline flow
   python main.py --init-db           Create the Postgres tables (DATABASE_URL)
   python main.py --demo              Extract 3 sample documents (live API call)
+  python main.py --file PATH ...     Extract each text file, e.g. samples/*.txt (live API call)
   python main.py --batch             Extract 5 documents as a batch (live API call)
   --provider openai|anthropic        LLM for --demo/--batch (default: LLM_PROVIDER, else openai)
 """
@@ -98,6 +99,27 @@ async def demo_mode(provider: str) -> None:
         _print_result(await pipeline.process(doc_id, text))
 
 
+async def file_mode(provider: str, paths: list[str]) -> None:
+    print(f"\n── Live extraction from files ({provider}) ──────────────────────")
+    if not _credentials_ok(provider):
+        return
+    from pathlib import Path
+
+    from extraction_pipeline.extraction.factory import create_engine
+
+    pipeline = ExtractionPipeline(
+        orchestrator=ValidationRetryOrchestrator(engine=create_engine(provider))
+    )
+    for raw_path in paths:
+        path = Path(raw_path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"\n[{path}] skipped: {exc}")
+            continue
+        _print_result(await pipeline.process(path.stem, text))
+
+
 async def batch_mode(provider: str) -> None:
     print(f"\n── Batch extraction ({provider}, 5 documents) ──────────────────")
     if not _credentials_ok(provider):
@@ -168,6 +190,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Structured Data Extraction Pipeline")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="extract 3 sample documents (live API call)")
+    mode.add_argument("--file", nargs="+", metavar="PATH",
+                      help="extract each text file, e.g. samples/*.txt (live API call)")
     mode.add_argument("--batch", action="store_true", help="extract 5 documents as a batch (live API call)")
     mode.add_argument("--retry-demo", action="store_true", help="retry loop with a scripted model (offline)")
     mode.add_argument("--benchmark", action="store_true", help="SLA report for simulated results (offline)")
@@ -177,12 +201,25 @@ def main() -> None:
                         help="LLM for --demo/--batch (default: LLM_PROVIDER, else openai)")
     args = parser.parse_args()
 
+    try:
+        _run(args)
+    except Exception as exc:
+        from extraction_pipeline.pipeline import _is_configuration_error
+        if not _is_configuration_error(exc):
+            raise
+        # Bad key, no access, unknown model or no credit left: every document would fail.
+        raise SystemExit(f"\n[STOPPED] {type(exc).__name__}: {exc}")
+
+
+def _run(args: argparse.Namespace) -> None:
     if args.architecture:
         print(ARCHITECTURE)
     elif args.init_db:
         asyncio.run(init_db_mode())
     elif args.demo:
         asyncio.run(demo_mode(resolve_provider(args.provider)))
+    elif args.file:
+        asyncio.run(file_mode(resolve_provider(args.provider), args.file))
     elif args.batch:
         asyncio.run(batch_mode(resolve_provider(args.provider)))
     elif args.retry_demo:
